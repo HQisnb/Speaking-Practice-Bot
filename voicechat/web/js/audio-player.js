@@ -7,6 +7,7 @@ const RELEASE_SECONDS = 0.08; // 补偿结束后的回落时长
 const SCHEDULE_LEAD = 0.05; // 提前 50ms 排程，避免起播时丢掉开头
 const SENTENCE_PREFIX = 0.35; // PCM 流式起播前先攒 350ms，用来做起音补偿
 const BATCH_SECONDS = 0.1; // 之后每次排程的最小批次
+const FADE_SECONDS = 0.03; // 打断时淡出 30ms，直接掐断会有「啪」的一声
 const BUFFER_AHEAD = 0.4; // 播放位置之前始终保持的余量：TTS 到达有抖动（实测停顿可达 0.3s），余量不足就会断音
 
 /**
@@ -95,11 +96,26 @@ export class AudioPlayer {
     this.ctx = null;
     this.queue = [];
     this.pumping = false;
-    this.current = null;
     this.sources = [];
     this.nextStartTime = 0;
     this.generation = 0;
     this.sentence = null; // PCM 流式播放的句子状态
+    this.output = null; // 当前这轮播放的总音量，打断后换新的
+    this.analyser = null;
+  }
+
+  /** 在用户点击时调用：浏览器只允许在交互之后出声。 */
+  unlock() {
+    this._ensureContext();
+  }
+
+  /** 正在播放的音量（0~1），给界面动画用。 */
+  get level() {
+    if (!this.playing || !this.analyser) return 0;
+    this.analyser.getFloatTimeDomainData(this._wave);
+    let sum = 0;
+    for (const sample of this._wave) sum += sample * sample;
+    return Math.sqrt(sum / this._wave.length);
   }
 
   _ensureContext() {
@@ -109,6 +125,10 @@ export class AudioPlayer {
       } catch {
         return null;
       }
+      this.analyser = this.ctx.createAnalyser();
+      this.analyser.fftSize = 1024;
+      this._wave = new Float32Array(this.analyser.fftSize);
+      this.analyser.connect(this.ctx.destination);
       const resume = () => {
         if (this.ctx?.state === 'suspended') this.ctx.resume().catch(() => {});
       };
@@ -211,11 +231,17 @@ export class AudioPlayer {
     const ctx = this.ctx;
     const source = ctx.createBufferSource();
     source.buffer = buffer;
-    source.connect(ctx.destination);
+    if (!this.output) {
+      this.output = ctx.createGain();
+      this.output.connect(this.analyser);
+    }
+    source.connect(this.output);
+    source.onended = () => {
+      this.sources = this.sources.filter((item) => item !== source);
+    };
     const startAt = Math.max(ctx.currentTime + SCHEDULE_LEAD, this.nextStartTime);
     source.start(startAt);
     this.nextStartTime = startAt + buffer.duration;
-    this.current = source;
     this.sources.push(source);
   }
 
@@ -253,15 +279,17 @@ export class AudioPlayer {
     this.generation++;
     this.queue = [];
     this.sentence = null;
+    const now = this.ctx?.currentTime ?? 0;
+    this.output?.gain.setTargetAtTime(0, now, FADE_SECONDS / 4);
+    this.output = null;
     for (const source of this.sources) {
       try {
-        source.stop();
+        source.stop(now + FADE_SECONDS);
       } catch {
         // 已经播放结束
       }
     }
     this.sources = [];
-    this.current = null;
     this.nextStartTime = 0;
   }
 }

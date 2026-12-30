@@ -8,12 +8,34 @@ export class AudioCapture {
     this.ctx = null;
     this.stream = null;
     this.node = null;
+    this._starting = null;
+    this._wanted = false;
     this._buffer = new Int16Array(FRAME_SAMPLES);
     this._filled = 0;
   }
 
+  /** 连续快速按下时共用同一次打开，避免开出两路麦克风；打开途中 stop() 会在打开后立即释放。 */
   async start() {
-    if (this.active) return;
+    this._wanted = true;
+    if (!this.active) {
+      this._starting ??= this._open().finally(() => {
+        this._starting = null;
+      });
+      await this._starting;
+    }
+    if (!this._wanted) this._release();
+  }
+
+  async _open() {
+    try {
+      await this._openStream();
+    } catch (error) {
+      this._release();
+      throw error;
+    }
+  }
+
+  async _openStream() {
     this.stream = await navigator.mediaDevices.getUserMedia({
       audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     });
@@ -45,12 +67,19 @@ export class AudioCapture {
   }
 
   stop() {
-    if (!this.active) return;
+    this._wanted = false;
+    if (this.active) this._release();
+  }
+
+  _release() {
     this.active = false;
-    this.node.port.onmessage = null;
-    this.node.disconnect();
-    this.stream.getTracks().forEach((track) => track.stop());
-    this.ctx.close();
+    if (this.node) {
+      this.node.port.onmessage = null;
+      this.node.disconnect();
+    }
+    this.stream?.getTracks().forEach((track) => track.stop());
+    this.ctx?.close();
+    this.node = this.stream = this.ctx = null;
     this._filled = 0;
   }
 }

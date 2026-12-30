@@ -1,5 +1,5 @@
-/* PWA Service Worker：静态资源采用「缓存优先 + 后台更新」，接口与 WebSocket 不缓存。 */
-const CACHE = 'voicechat-v1';
+/* PWA Service Worker：静态资源采用「网络优先，断网时用缓存」，保证更新后立即生效，接口与 WebSocket 不缓存。 */
+const CACHE = 'voicechat-v2';
 
 self.addEventListener('install', () => self.skipWaiting());
 
@@ -26,14 +26,13 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     (async () => {
       const cache = await caches.open(CACHE);
-      const cached = await cache.match(event.request);
-      const fetched = fetch(event.request)
-        .then((response) => {
-          if (response.ok) cache.put(event.request, response.clone());
-          return response;
-        })
-        .catch(() => cached || Response.error());
-      return cached || fetched;
+      try {
+        const response = await fetch(event.request);
+        if (response.ok) cache.put(event.request, response.clone());
+        return response;
+      } catch {
+        return (await cache.match(event.request)) || Response.error();
+      }
     })()
   );
 });

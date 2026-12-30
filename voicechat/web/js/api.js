@@ -16,6 +16,8 @@ export const api = {
   updatePersona: (id, form) => request(`/api/personas/${id}`, { method: 'PUT', body: JSON.stringify(form) }),
   deletePersona: (id) => request(`/api/personas/${id}`, { method: 'DELETE' }),
   listVoices: (lang) => request(`/api/voices${lang ? `?lang=${encodeURIComponent(lang)}` : ''}`),
+  previewUrl: ({ voice_id, language, rate, pitch }) =>
+    `/api/voices/${encodeURIComponent(voice_id || 'default')}/preview?${new URLSearchParams({ lang: language, rate, pitch })}`,
   listSessions: () => request('/api/sessions'),
   listMessages: (id) => request(`/api/sessions/${id}/messages`),
   deleteSession: (id) => request(`/api/sessions/${id}`, { method: 'DELETE' }),
