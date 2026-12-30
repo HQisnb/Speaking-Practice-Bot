@@ -337,3 +337,117 @@ def test_start_requires_valid_persona(client):
     with client.websocket_connect("/ws/chat") as ws:
         ws.send_json({"type": "start", "persona_id": "nope"})
         assert ws.receive_json()["type"] == "error"
+
+
+LOUD = np.full(FRAME_BYTES // 2, 6000, dtype=np.int16).tobytes()
+SOFT = np.full(FRAME_BYTES // 2, 100, dtype=np.int16).tobytes()  # 低于 VAD 阈值，但不是纯静音
+SILENT = np.zeros(FRAME_BYTES // 2, dtype=np.int16).tobytes()
+
+
+def send_frames(ws, *groups):
+    for data, count in groups:
+        for _ in range(count):
+            ws.send_bytes(data)
+
+
+def wait_for(ws, predicate):
+    """读到满足条件的事件为止。"""
+    while True:
+        message = ws.receive()
+        if message.get("text") and predicate(event := json.loads(message["text"])):
+            return event
+
+
+def is_state(state):
+    return lambda event: event["type"] == "state" and event["state"] == state
+
+
+def start_auto(client, ws, **persona):
+    persona = client.post("/api/personas", json={"name": "测试", "greeting": "", **persona}).json()
+    ws.send_json({"type": "start", "persona_id": persona["id"], "mode": "auto"})
+    return ws.receive_json()["session_id"]
+
+
+class SlowSTT(FakeSTT):
+    async def transcribe(self, pcm16, sample_rate=16000, language=None):
+        self.frames.append(pcm16)
+        await asyncio.sleep(0.5)
+        return "你好"
+
+
+class SlowTTS(FakeTTS):
+    async def synthesize(self, text, voice_id, rate="+0%", pitch="+0Hz", volume="+0%"):
+        await asyncio.sleep(5)
+        yield b"AUDIO"
+
+
+def test_auto_mode_keeps_sentence_onset(client):
+    """VAD 确认开口之前的声音（预录）也要送去识别。"""
+    client, registry = client
+    with client.websocket_connect("/ws/chat") as ws:
+        start_auto(client, ws)
+        send_frames(ws, (SOFT, 10), (LOUD, 30), (SILENT, 30))
+        wait_for(ws, lambda e: e["type"] == "transcript")
+    pcm = registry.stt().frames[0]
+    assert pcm.startswith(SOFT * 10)
+    assert pcm.count(LOUD) == 30
+
+
+def test_resuming_during_transcription_keeps_first_half(client):
+    client, registry = client
+    registry._stt = SlowSTT()
+    with client.websocket_connect("/ws/chat") as ws:
+        start_auto(client, ws)
+        send_frames(ws, (LOUD, 30), (SILENT, 23))
+        wait_for(ws, is_state("transcribing"))
+        send_frames(ws, (LOUD, 25), (SILENT, 23))
+        wait_for(ws, lambda e: e["type"] == "transcript")
+    assert registry.stt().frames[-1].count(LOUD) == 55
+
+
+def test_short_noise_does_not_cancel_reply(client):
+    client, registry = client
+    registry._llm = FakeLLM(["你好呀。"], delay=0.5)
+    with client.websocket_connect("/ws/chat") as ws:
+        start_auto(client, ws)
+        ws.send_json({"type": "text", "text": "你好"})
+        wait_for(ws, is_state("thinking"))
+        send_frames(ws, (LOUD, 5), (SILENT, 30))
+        events, _ = collect(ws)
+    assert any(e["type"] == "reply_done" for e in events)
+
+
+def test_late_client_interrupt_keeps_new_speech(client):
+    """前后端同时判定打断时，晚到的 interrupt 不能清掉已经录下的开头。"""
+    client, registry = client
+    registry._llm = FakeLLM(["你好呀。"], delay=5)
+    with client.websocket_connect("/ws/chat") as ws:
+        start_auto(client, ws)
+        ws.send_json({"type": "text", "text": "你好"})
+        wait_for(ws, is_state("thinking"))
+        send_frames(ws, (LOUD, 12))
+        ws.send_json({"type": "interrupt"})
+        send_frames(ws, (LOUD, 20), (SILENT, 23))
+        wait_for(ws, lambda e: e["type"] == "transcript")
+    assert registry.stt().frames[-1].count(LOUD) == 32
+
+
+def test_greeting_can_be_interrupted(client):
+    client, registry = client
+    registry._tts = SlowTTS()
+    with client.websocket_connect("/ws/chat") as ws:
+        session_id = start_auto(client, ws, greeting="嗨！")
+        wait_for(ws, is_state("speaking"))
+        ws.send_json({"type": "listen"})
+        assert wait_for(ws, lambda e: e["type"] == "audio_end")["interrupted"] is True
+        wait_for(ws, is_state("listening"))
+        messages = client.get(f"/api/sessions/{session_id}/messages").json()
+    assert [m["content"] for m in messages] == ["嗨！"]
+
+
+def test_session_without_user_message_is_removed(client):
+    client, _ = client
+    with client.websocket_connect("/ws/chat") as ws:
+        start_auto(client, ws, greeting="嗨！")
+        collect(ws)
+    assert client.get("/api/sessions").json() == []

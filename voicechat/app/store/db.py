@@ -177,7 +177,10 @@ class SessionStore:
 
     def end_session(self, session_id: str) -> None:
         with self._db() as conn:
-            has_messages = conn.execute("SELECT 1 FROM messages WHERE session_id = ? LIMIT 1", (session_id,)).fetchone()
+            # 只有开场白、用户没说过话的会话不保留
+            has_messages = conn.execute(
+                "SELECT 1 FROM messages WHERE session_id = ? AND role = 'user' LIMIT 1", (session_id,)
+            ).fetchone()
             if has_messages:
                 conn.execute("UPDATE sessions SET ended_at = ? WHERE id = ?", (_now(), session_id))
             else:

@@ -6,7 +6,7 @@ from contextlib import suppress
 from fastapi import WebSocket, WebSocketDisconnect
 
 from app.core.prompts import build_messages, sanitize_for_tts
-from app.core.splitter import SentenceSplitter
+from app.core.splitter import SentenceSplitter, join_sentences
 from app.core.vad import FRAME_BYTES, EndpointDetector
 from app.models import Persona
 from app.providers.base import DenoiseProvider, LLMProvider, STTProvider, TTSProvider
@@ -16,6 +16,7 @@ STT_TIMEOUT = 15
 FIRST_TOKEN_TIMEOUT = 20
 TTS_TIMEOUT = 15
 PREROLL_FRAMES = 15  # 保留最近 300ms，避免句首被切掉
+BARGE_IN_FRAMES = 10  # AI 回合里连续说够 200ms 才算打断，咳嗽、敲键盘不算
 TTS_PREFETCH = 2  # 最多同时预合成的句子数：能盖住句间空档，又不会因并发连接太多被 edge-tts 限流
 TTS_ATTEMPTS = 3  # 合成失败自动重试次数（edge-tts 偶发掐断连接，重试一般能成）
 TTS_RETRY_DELAY = 0.8
@@ -97,13 +98,14 @@ class ChatSession:
         self._vad_pending = bytearray()
         self._turn: asyncio.Task | None = None
         self._interrupted = False
+        self._turn_pcm = b""  # 正在识别的这段录音，用户接着说时要拼回去
         self._last_user_text: str | None = None
         self._closed = False
 
     async def run(self) -> None:
         await self._send({"type": "session", "session_id": self._session_id})
         if not self._history and self._persona.greeting:
-            await self._greet()
+            self._turn = asyncio.create_task(self._greet())  # 放后台：开场白也能被打断
         try:
             while True:
                 message = await self._ws.receive()
@@ -159,7 +161,9 @@ class ChatSession:
             case "end_of_speech":
                 await self._end_of_speech()
             case "interrupt":
-                await self.interrupt()
+                # 服务端可能已先一步判定打断并开始录音，此时再清空会丢掉用户开头的话
+                if self.state != "listening":
+                    await self.interrupt()
             case "denoise":
                 self._denoise_enabled = bool(event.get("enabled", True))
             case "mode":
@@ -192,12 +196,20 @@ class ChatSession:
             event = self._vad.process(frame)
             if event == "silent":
                 if self.state == "listening":
+                    self._frames += frame
+                else:
                     self._preroll.append(frame)
             elif event == "speech":
+                carry = b""
                 if self.state in ("transcribing", "thinking", "speaking"):
-                    await self.interrupt()
+                    if self._vad.speech_frames < BARGE_IN_FRAMES:
+                        self._preroll.append(frame)
+                        continue
+                    if self.state == "transcribing":
+                        carry = self._turn_pcm  # 还没识别完就接着说：前半句不能丢
+                    await self.interrupt(reset_vad=False)
                 if self.state != "listening":
-                    self._frames = bytearray(b"".join(self._preroll))
+                    self._frames = bytearray(carry + b"".join(self._preroll))
                     self._preroll.clear()
                     await self._set_state("listening")
                 self._frames += frame
@@ -212,6 +224,7 @@ class ChatSession:
             return
         pcm = bytes(self._frames) + self._denoise_flush()
         self._frames.clear()
+        self._turn_pcm = pcm
         self._start_turn(pcm=pcm)
 
     # ---------- 一轮对话 ----------
@@ -273,7 +286,7 @@ class ChatSession:
         except asyncio.CancelledError:
             # 只保留用户实际听到的部分，让上下文与听到的内容一致
             if spoken:
-                self._save_assistant("".join(spoken), interrupted=True)
+                self._save_assistant(join_sentences(spoken), interrupted=True)
             raise
         except Exception as error:
             await self._send_error("llm", error, retryable=True)
@@ -356,13 +369,13 @@ class ChatSession:
     async def _greet(self) -> None:
         greeting = self._persona.greeting
         await self._send({"type": "reply_done", "text": greeting})
+        self._save_assistant(greeting)  # 先存：文字已经显示，念到一半被打断也算说过
         await self._speak(greeting)
-        self._save_assistant(greeting)
         await self._set_state("idle")
 
     # ---------- 控制 ----------
 
-    async def interrupt(self) -> None:
+    async def interrupt(self, reset_vad: bool = True) -> None:
         self._interrupted = True
         task, self._turn = self._turn, None
         if task is not None and not task.done():
@@ -371,7 +384,8 @@ class ChatSession:
                 await task
         self._frames.clear()
         self._denoise_pending.clear()
-        self._vad.reset()
+        if reset_vad:
+            self._vad.reset()
         await self._set_state("idle")
 
     async def close(self) -> None:

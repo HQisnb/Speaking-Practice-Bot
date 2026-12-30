@@ -28,6 +28,10 @@ class EndpointDetector:
         self._silence = 0
         self._speech_frames = 0
 
+    @property
+    def speech_frames(self) -> int:
+        return self._speech_frames
+
     def process(self, frame: bytes) -> str:
         """返回 'silent' | 'speech' | 'end' | 'discard'（声音太短，当作噪声）。"""
         rms = float(np.sqrt(np.mean(pcm16_to_float32(frame) ** 2)))
