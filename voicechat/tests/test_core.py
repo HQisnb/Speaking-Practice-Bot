@@ -1,8 +1,9 @@
 import numpy as np
+import pytest
 
 from app.core.prompts import build_messages, build_system_prompt, sanitize_for_tts
 from app.core.reasoning import ReasoningFilter
-from app.core.splitter import SentenceSplitter
+from app.core.splitter import SentenceSplitter, join_sentences
 from app.core.vad import FRAME_BYTES, EndpointDetector
 from app.models import Message, Persona
 
@@ -31,6 +32,40 @@ def test_long_buffer_falls_back_to_comma():
     splitter = SentenceSplitter(max_chars=10)
     assert splitter.push("一二三四五六七八九十，十一十二") == ["一二三四五六七八九十，"]
     assert splitter.flush() == "十一十二"
+
+
+def split_all(text: str) -> list[str]:
+    """模拟大模型逐字输出。"""
+    splitter = SentenceSplitter()
+    sentences = [sentence for ch in text for sentence in splitter.push(ch)]
+    return sentences + ([tail] if (tail := splitter.flush()) else [])
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I met Mr. Smith at 5 p.m. in the U.S. embassy.",
+        "El Sr. García vive aquí.",
+        "Je me souviens d'un voyage dans un pays où personne ne parlait ma langue.",
+    ],
+)
+def test_latin_sentence_is_not_broken(text):
+    assert split_all(text) == [text]
+
+
+def test_french_closing_quote_stays_with_sentence():
+    assert split_all("« Quelle bonne idée ! » dit-il.")[0] == "« Quelle bonne idée ! »"
+    assert split_all("« Bonjour ! Ça va ? »") == ["« Bonjour !", "Ça va ? »"]
+
+
+def test_long_latin_text_is_cut_between_words():
+    words = ["palabra"] * 60
+    assert " ".join(split_all(" ".join(words))).split() == words
+
+
+def test_join_sentences_spacing():
+    assert join_sentences(["Hello there.", "How are you?"]) == "Hello there. How are you?"
+    assert join_sentences(["你好呀。", "很高兴见到你。"]) == "你好呀。很高兴见到你。"
 
 
 def frame(amplitude: float) -> bytes:
