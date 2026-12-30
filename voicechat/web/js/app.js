@@ -1,6 +1,6 @@
 import { api } from './api.js';
 import { AudioCapture } from './audio-capture.js';
-import { AudioPlayer } from './audio-player.js?v=20261223b';
+import { AudioPlayer } from './audio-player.js?v=20261230';
 import { createPersonaPanel } from './persona.js';
 import { ChatSocket } from './ws-client.js';
 
@@ -12,7 +12,7 @@ const STATE_LABELS = {
   speaking: '正在说话…',
 };
 const BARGE_IN_LEVEL = 0.03;
-const BARGE_IN_FRAMES = 4;
+const BARGE_IN_FRAMES = 10;
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -125,6 +125,8 @@ function onEvent(event) {
       }
       break;
     case 'transcript':
+      assistantBubble = null; // 上一条回复被打断时收不到 reply_done，这里兜底
+      player.stop(); // 说话声小没触发前端打断时，确认是新一轮再停掉旧回复
       addMessage('user', event.text);
       if (!titleShown) {
         titleShown = true;
@@ -275,7 +277,8 @@ function sendFrame(buffer) {
 }
 
 function detectBargeIn(level) {
-  if (!els.chkAuto.checked || !['thinking', 'speaking'].includes(serverState)) {
+  // 服务端发完音频就回到 idle，但本地可能还在播，这段时间也要能打断
+  if (!els.chkAuto.checked || !(isAiTurn() || player.playing)) {
     loudFrames = 0;
     return;
   }
@@ -283,10 +286,14 @@ function detectBargeIn(level) {
   if (loudFrames >= BARGE_IN_FRAMES) bargeIn();
 }
 
+function isAiTurn() {
+  return ['thinking', 'speaking'].includes(serverState);
+}
+
 function bargeIn() {
   loudFrames = 0;
   player.stop();
-  socket?.send({ type: 'interrupt' });
+  if (isAiTurn()) socket?.send({ type: 'interrupt' });
 }
 
 async function startTalking() {

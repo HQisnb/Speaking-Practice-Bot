@@ -119,6 +119,10 @@ export class AudioPlayer {
     return this.ctx;
   }
 
+  get playing() {
+    return Boolean(this.ctx) && this.nextStartTime > this.ctx.currentTime;
+  }
+
   enqueue(arrayBuffer) {
     this.queue.push(arrayBuffer);
     this._pump();
