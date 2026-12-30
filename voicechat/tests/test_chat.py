@@ -84,7 +84,7 @@ class FakeRegistry:
     def llm(self):
         return self._llm
 
-    def tts(self):
+    def tts(self, language=None):
         return self._tts
 
     def denoise(self):

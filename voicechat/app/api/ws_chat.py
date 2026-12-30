@@ -43,7 +43,7 @@ async def ws_chat(ws: WebSocket) -> None:
         mode="auto" if start.get("mode") == "auto" else "ptt",
         stt=registry.stt(),
         llm=registry.llm(),
-        tts=registry.tts(),
+        tts=registry.tts(persona.language),
         store=store,
         history_window=ws.app.state.settings.history_window,
         denoiser=registry.denoise(),

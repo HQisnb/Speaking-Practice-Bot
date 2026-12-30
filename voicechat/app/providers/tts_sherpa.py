@@ -35,6 +35,7 @@ class SherpaTTS:
 
     name = "sherpa"
     audio_format = "pcm"
+    languages = {"zh", "en"}  # 模型只带中英词典，其他语言会整词跳过
 
     def __init__(
         self,
@@ -46,7 +47,9 @@ class SherpaTTS:
         lexicon: str = "",
         rule_fsts: str = "",
         num_threads: int = 2,
+        default_voice: str = "",
     ):
+        self._default_sid = int(default_voice) if default_voice.isdigit() else 0
         config = sherpa_onnx.OfflineTtsConfig(
             model=sherpa_onnx.OfflineTtsModelConfig(
                 kokoro=sherpa_onnx.OfflineTtsKokoroModelConfig(
@@ -81,7 +84,7 @@ class SherpaTTS:
         pitch: str = "+0Hz",
         volume: str = "+0%",
     ) -> "asyncio.AsyncIterator[bytes]":
-        sid = int(voice_id) if str(voice_id).isdigit() else 0
+        sid = int(voice_id) if str(voice_id).isdigit() else self._default_sid
         sid = min(sid, self._tts.num_speakers - 1)
         speed = max(0.5, min(2.0, 1.0 + _percent(rate) / 100))
         gain = max(0.2, min(2.0, 1.0 + _percent(volume) / 100))

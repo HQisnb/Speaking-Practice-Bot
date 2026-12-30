@@ -1,16 +1,7 @@
 import re
 
+from app.core.languages import LANGUAGES
 from app.models import Message, Persona
-
-LANGUAGE_NAMES = {
-    "zh": "中文",
-    "en": "英语",
-    "ja": "日语",
-    "ko": "韩语",
-    "fr": "法语",
-    "de": "德语",
-    "es": "西班牙语",
-}
 
 SYSTEM_TEMPLATE = """你正在通过语音与用户实时对话。请始终保持以下人设与说话风格：
 
@@ -29,13 +20,14 @@ _EMOJI = re.compile("[\U0001F300-\U0001FAFF\u2600-\u27BF\uFE0F]")
 
 
 def build_system_prompt(persona: Persona) -> str:
+    language = LANGUAGES.get(persona.language)
     return SYSTEM_TEMPLATE.format(
         description=persona.description or "一个友善的聊天伙伴",
         style=persona.style or "自然、友好",
         habits=persona.habits or "无",
         rules=persona.rules or "无",
         max_sentences=persona.max_sentences,
-        language_name=LANGUAGE_NAMES.get(persona.language, persona.language),
+        language_name=language.name if language else persona.language,
     )
 
 

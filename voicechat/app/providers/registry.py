@@ -1,7 +1,9 @@
 import logging
+import threading
 from pathlib import Path
 
 from app.config import Settings
+from app.core.languages import LANGUAGES
 from app.providers.base import DenoiseProvider, LLMProvider, STTProvider, TTSProvider
 
 logger = logging.getLogger(__name__)
@@ -15,6 +17,8 @@ class ProviderRegistry:
         self._stt: STTProvider | None = None
         self._llm: LLMProvider | None = None
         self._tts: TTSProvider | None = None
+        self._edge: dict[str, TTSProvider] = {}
+        self._tts_lock = threading.Lock()  # 预热线程和首个连接可能同时来取
 
     def stt(self) -> STTProvider:
         if self._stt is None:
@@ -39,14 +43,32 @@ class ProviderRegistry:
             self._llm = OpenAICompatLLM(s.llm_base_url, s.llm_api_key, s.llm_model, s.llm_timeout, s.llm_thinking)
         return self._llm
 
-    def tts(self) -> TTSProvider:
+    def tts(self, language: str | None = None) -> TTSProvider:
+        """按语言取语音合成：本地模型念不了的语言（如西语、法语）自动改用 edge-tts。"""
+        with self._tts_lock:
+            if self._settings.tts_provider == "edge":
+                return self._edge_tts(language)
+            tts = self._configured_tts()
+            supported = getattr(tts, "languages", None)
+            if language and supported and language not in supported:
+                return self._edge_tts(language)
+            return tts
+
+    def _edge_tts(self, language: str | None) -> TTSProvider:
+        language = language or "zh"
+        if language not in self._edge:
+            from app.providers.tts_edge import EdgeTTS
+
+            configured = self._settings.tts_default_voice
+            # 配置的默认音色只用于同语言的风格，避免用中文音色念外语
+            matches = configured.lower().startswith(f"{language}-")
+            self._edge[language] = EdgeTTS(configured if matches else LANGUAGES.get(language, LANGUAGES["en"]).voice)
+        return self._edge[language]
+
+    def _configured_tts(self) -> TTSProvider:
         if self._tts is None:
             s = self._settings
-            if s.tts_provider == "edge":
-                from app.providers.tts_edge import EdgeTTS
-
-                self._tts = EdgeTTS(s.tts_default_voice)
-            elif s.tts_provider == "sherpa":
+            if s.tts_provider == "sherpa":
                 from app.providers.tts_sherpa import SherpaTTS
 
                 self._tts = SherpaTTS(
@@ -58,6 +80,7 @@ class ProviderRegistry:
                     lexicon=s.tts_sherpa_lexicon_path,
                     rule_fsts=s.tts_sherpa_rule_fsts_paths,
                     num_threads=s.tts_sherpa_threads,
+                    default_voice=s.tts_default_voice,
                 )
             elif s.tts_provider == "openai_compat":
                 from app.providers.tts_openai_compat import OpenAICompatTTS
@@ -87,7 +110,11 @@ class ProviderRegistry:
             return None
 
     def warmup(self) -> None:
-        """启动后在后台预热语音识别模型，失败不影响服务启动。"""
+        """启动后在后台预热语音识别和语音合成模型，失败不影响服务启动。"""
+        try:
+            self.tts()
+        except Exception:
+            logger.warning("语音合成模型预热失败，将在首次使用时重试", exc_info=True)
         try:
             if warmup := getattr(self.stt(), "warmup", None):
                 warmup()

@@ -161,8 +161,9 @@ class ChatSession:
             case "end_of_speech":
                 await self._end_of_speech()
             case "interrupt":
-                # 服务端可能已先一步判定打断并开始录音，此时再清空会丢掉用户开头的话
-                if self.state != "listening":
+                # 自动监听时，服务端可能已先一步判定打断并开始录音，此时再清空会丢掉用户开头的话；
+                # 按住说话时，录音中收到打断表示误触，直接作废
+                if self._mode == "ptt" or self.state != "listening":
                     await self.interrupt()
             case "denoise":
                 self._denoise_enabled = bool(event.get("enabled", True))
@@ -415,4 +416,5 @@ class ChatSession:
             await self._ws.send_text(json.dumps(payload, ensure_ascii=False))
 
     async def _send_error(self, stage: str, error: Exception, retryable: bool = False) -> None:
-        await self._send({"type": "error", "stage": stage, "message": str(error), "retryable": retryable})
+        message = "等待超时，请稍后再试" if isinstance(error, TimeoutError) else str(error)
+        await self._send({"type": "error", "stage": stage, "message": message, "retryable": retryable})

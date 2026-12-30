@@ -13,6 +13,15 @@ from app.providers.registry import ProviderRegistry
 from app.store.db import SessionStore
 
 
+class WebFiles(StaticFiles):
+    """每次都向服务器确认是否有新版本，避免更新后浏览器混用新旧脚本。"""
+
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 def create_app() -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -28,11 +37,11 @@ def create_app() -> FastAPI:
     app.include_router(routes_voices.router)
     app.include_router(routes_sessions.router)
     app.include_router(ws_chat.router)
-    app.mount("/static", StaticFiles(directory=BASE_DIR / "web"), name="static")
+    app.mount("/static", WebFiles(directory=BASE_DIR / "web"), name="static")
 
     @app.get("/", include_in_schema=False)
     async def index():
-        return FileResponse(BASE_DIR / "web" / "index.html")
+        return FileResponse(BASE_DIR / "web" / "index.html", headers={"Cache-Control": "no-cache"})
 
     @app.get("/manifest.json", include_in_schema=False)
     async def manifest():

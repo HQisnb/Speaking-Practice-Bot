@@ -65,8 +65,10 @@ class EdgeTTS:
         volume: str = "+0%",
     ) -> AsyncIterator[bytes]:
         """边合成边解码：产出 24kHz 单声道 PCM16 块（约 0.4s 一块），前端可以流式播放。"""
+        # 从本地模型切换过来的风格，音色 id 是数字编号，edge-tts 不认识
+        voice = voice_id if "-" in voice_id else self._default_voice
         communicate = edge_tts.Communicate(
-            text, voice=voice_id or self._default_voice, rate=rate, pitch=pitch, volume=volume
+            text, voice=voice, rate=rate, pitch=pitch, volume=volume
         )
         decoder = _Mp3StreamDecoder()
         async for chunk in communicate.stream():
