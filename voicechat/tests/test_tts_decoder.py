@@ -66,3 +66,34 @@ def test_stream_decoder_handles_garbage_prefix(mp3_bytes):
     out += decoder.flush()
     pcm = np.frombuffer(out, dtype=np.int16)
     assert abs(len(pcm) - SAMPLE_RATE) < 4000
+
+
+def decode_whole(mp3: bytes) -> np.ndarray:
+    resampler = av.AudioResampler(format="s16", layout="mono", rate=SAMPLE_RATE)
+    frames = av.open(io.BytesIO(mp3)).decode(audio=0)
+    return np.concatenate([out.to_ndarray()[0] for frame in frames for out in resampler.resample(frame)])
+
+
+def test_stream_decoder_matches_whole_file(mp3_bytes):
+    """分块解码要和整段解码一致：mp3 帧之间有依赖，分批重开解码器会损坏每批开头。"""
+    decoder = _Mp3StreamDecoder()
+    out = b"".join(decoder.feed(mp3_bytes[i : i + 300]) for i in range(0, len(mp3_bytes), 300)) + decoder.flush()
+
+    # 容器解码会按 LAME 头裁掉编码器延迟，先对齐再比较
+    whole = decode_whole(mp3_bytes).astype(np.float64)
+    pcm = np.frombuffer(out, dtype=np.int16).astype(np.float64)
+    probe = whole[4000:8000]
+    lag = int(np.argmax([np.dot(probe, pcm[4000 + k : 8000 + k]) for k in range(2400)]))
+    length = min(len(whole), len(pcm) - lag) - 2000
+    noise = np.mean((whole[2000:length] - pcm[2000 + lag : length + lag]) ** 2)
+    assert 10 * np.log10(np.mean(whole[2000:length] ** 2) / max(noise, 1e-9)) > 40
+
+
+@pytest.mark.parametrize("seconds", [0.5, 0.53, 0.56, 0.59, 0.62])
+def test_stream_decoder_flush_never_fails(seconds):
+    """句尾剩几帧都要能正常收尾，不能整句报错。"""
+    mp3 = make_mp3(seconds)
+    decoder = _Mp3StreamDecoder()
+    for i in range(0, len(mp3), 144):
+        decoder.feed(mp3[i : i + 144])
+    decoder.flush()
