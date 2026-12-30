@@ -1,0 +1,12 @@
+fastapi
+uvicorn[standard]
+pydantic-settings
+openai
+edge-tts
+faster-whisper
+sherpa-onnx
+numpy
+pytest
+httpx
+# Windows + NVIDIA 显卡用 GPU 识别时需要（没有显卡可删掉）
+nvidia-cublas-cu12

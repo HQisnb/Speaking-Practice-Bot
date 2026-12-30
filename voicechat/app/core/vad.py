@@ -1,0 +1,53 @@
+import numpy as np
+
+from app.core.audio import pcm16_to_float32
+
+FRAME_MS = 20
+FRAME_BYTES = 320 * 2  # 16kHz、16bit、20ms
+
+
+class EndpointDetector:
+    """按帧 RMS 能量判断一句话何时开始、何时结束。"""
+
+    def __init__(
+        self,
+        threshold: float = 0.012,
+        start_frames: int = 3,
+        silence_ms: int = 450,
+        min_speech_ms: int = 300,
+    ):
+        self._threshold = threshold
+        self._start_frames = start_frames
+        self._silence_frames = silence_ms // FRAME_MS
+        self._min_speech_frames = min_speech_ms // FRAME_MS
+        self.reset()
+
+    def reset(self) -> None:
+        self._speaking = False
+        self._leading = 0
+        self._silence = 0
+        self._speech_frames = 0
+
+    def process(self, frame: bytes) -> str:
+        """返回 'silent' | 'speech' | 'end' | 'discard'（声音太短，当作噪声）。"""
+        rms = float(np.sqrt(np.mean(pcm16_to_float32(frame) ** 2)))
+        if rms > self._threshold:
+            self._silence = 0
+            if self._speaking:
+                self._speech_frames += 1
+                return "speech"
+            self._leading += 1
+            if self._leading >= self._start_frames:
+                self._speaking = True
+                self._speech_frames = self._leading
+                return "speech"
+            return "silent"
+        if not self._speaking:
+            self._leading = 0
+            return "silent"
+        self._silence += 1
+        if self._silence < self._silence_frames:
+            return "speech"
+        enough = self._speech_frames >= self._min_speech_frames
+        self.reset()
+        return "end" if enough else "discard"
