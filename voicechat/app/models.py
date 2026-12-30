@@ -54,6 +54,29 @@ class Session(BaseModel):
     ended_at: str | None = None
 
 
+class Transcript(BaseModel):
+    text: str
+
+
+class PhraseForm(BaseModel):
+    text: str = Field(min_length=1, max_length=300)
+
+
+class Phrase(BaseModel):
+    text: str
+
+
+class ReviewTip(BaseModel):
+    said: str
+    better: str
+    why: str = ""
+
+
+class Review(BaseModel):
+    good: str = ""
+    tips: list[ReviewTip] = []
+
+
 class Voice(BaseModel):
     id: str
     name: str

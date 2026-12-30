@@ -7,7 +7,7 @@ from fastapi import WebSocket, WebSocketDisconnect
 
 from app.core.prompts import build_messages, sanitize_for_tts
 from app.core.splitter import SentenceSplitter, join_sentences
-from app.core.vad import FRAME_BYTES, EndpointDetector
+from app.core.vad import FRAME_BYTES, SILENCE_MS, EndpointDetector
 from app.models import Persona
 from app.providers.base import DenoiseProvider, LLMProvider, STTProvider, TTSProvider
 from app.store.db import SessionStore
@@ -76,6 +76,7 @@ class ChatSession:
         history_window: int,
         denoiser: DenoiseProvider | None = None,
         denoise_enabled: bool = True,
+        pause_ms: int = SILENCE_MS,
     ):
         self._ws = ws
         self._session_id = session_id
@@ -94,7 +95,7 @@ class ChatSession:
         self.state = "idle"
         self._frames = bytearray()
         self._preroll: deque[bytes] = deque(maxlen=PREROLL_FRAMES)
-        self._vad = EndpointDetector()
+        self._vad = EndpointDetector(silence_ms=pause_ms)
         self._vad_pending = bytearray()
         self._turn: asyncio.Task | None = None
         self._interrupted = False
@@ -162,11 +163,13 @@ class ChatSession:
                 await self._end_of_speech()
             case "interrupt":
                 # 自动监听时，服务端可能已先一步判定打断并开始录音，此时再清空会丢掉用户开头的话；
-                # 按住说话时，录音中收到打断表示误触，直接作废
-                if self._mode == "ptt" or self.state != "listening":
+                # 按住说话时，录音中收到打断表示误触，直接作废；说到一半去查说法时也作废（discard）
+                if self._mode == "ptt" or self.state != "listening" or event.get("discard"):
                     await self.interrupt()
             case "denoise":
                 self._denoise_enabled = bool(event.get("enabled", True))
+            case "pause":
+                self._vad.set_silence(int(event.get("ms") or SILENCE_MS))
             case "mode":
                 self._mode = "auto" if event.get("mode") == "auto" else "ptt"
                 if self._mode == "ptt" and self.state == "listening":

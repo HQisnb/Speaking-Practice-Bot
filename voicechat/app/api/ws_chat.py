@@ -3,6 +3,7 @@ import json
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from app.core.session import ChatSession
+from app.core.vad import SILENCE_MS
 
 router = APIRouter()
 
@@ -48,5 +49,6 @@ async def ws_chat(ws: WebSocket) -> None:
         history_window=ws.app.state.settings.history_window,
         denoiser=registry.denoise(),
         denoise_enabled=bool(start.get("denoise", True)),
+        pause_ms=int(start.get("pause_ms") or SILENCE_MS),
     )
     await session.run()

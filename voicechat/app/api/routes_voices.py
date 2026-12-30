@@ -1,6 +1,6 @@
 import time
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from fastapi.responses import Response
 
 from app.api.deps import get_registry
@@ -31,11 +31,12 @@ async def preview_voice(
     lang: str = "zh",
     rate: str = "+0%",
     pitch: str = "+0Hz",
+    text: str | None = Query(default=None, max_length=300),
     registry: ProviderRegistry = Depends(get_registry),
 ):
     tts = registry.tts(lang)
     voice_id = "" if voice_id == "default" else voice_id  # 没选音色的角色，用该语言的默认音色
-    text = LANGUAGES.get(lang, LANGUAGES["en"]).preview
+    text = text or LANGUAGES.get(lang, LANGUAGES["en"]).preview
     audio = b"".join([chunk async for chunk in tts.synthesize(text, voice_id, rate, pitch)])
     if getattr(tts, "audio_format", "mp3") == "pcm":
         return Response(content=pcm_to_wav(audio, tts.sample_rate), media_type="audio/wav")

@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from app.models import Message, Persona, PersonaForm, Session
+from app.models import Message, Persona, PersonaForm, Review, Session
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS personas (
@@ -39,6 +39,11 @@ CREATE TABLE IF NOT EXISTS messages (
     content TEXT NOT NULL,
     interrupted INTEGER DEFAULT 0,
     created_at TEXT
+);
+CREATE TABLE IF NOT EXISTS reviews (
+    session_id TEXT PRIMARY KEY,
+    last_message_id INTEGER NOT NULL,
+    content TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id);
 """
@@ -245,6 +250,7 @@ class SessionStore:
     def delete_session(self, session_id: str) -> bool:
         with self._db() as conn:
             conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
+            conn.execute("DELETE FROM reviews WHERE session_id = ?", (session_id,))
             cursor = conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
         return cursor.rowcount > 0
 
@@ -279,3 +285,21 @@ class SessionStore:
             Message(**{**dict(row), "interrupted": bool(row["interrupted"])})
             for row in rows
         ]
+
+    # ---------- 小结 ----------
+
+    def get_review(self, session_id: str, last_message_id: int) -> Review | None:
+        """只返回仍然有效的小结：之后又聊过的不算。"""
+        with self._db() as conn:
+            row = conn.execute(
+                "SELECT content FROM reviews WHERE session_id = ? AND last_message_id = ?",
+                (session_id, last_message_id),
+            ).fetchone()
+        return Review.model_validate_json(row["content"]) if row else None
+
+    def save_review(self, session_id: str, last_message_id: int, review: Review) -> None:
+        with self._db() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO reviews VALUES (?, ?, ?)",
+                (session_id, last_message_id, review.model_dump_json()),
+            )

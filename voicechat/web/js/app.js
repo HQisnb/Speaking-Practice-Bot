@@ -1,10 +1,12 @@
-import { api } from './api.js?v=20261231';
-import { AudioCapture } from './audio-capture.js?v=20261231';
-import { AudioPlayer } from './audio-player.js?v=20261231';
-import { languageOf, writeHello } from './languages.js?v=20261231';
-import { createOrb } from './orb.js?v=20261231';
-import { createPersonaPanel } from './persona.js?v=20261231';
-import { ChatSocket } from './ws-client.js?v=20261231';
+import { api } from './api.js?v=20270101';
+import { AudioCapture } from './audio-capture.js?v=20270101';
+import { AudioPlayer } from './audio-player.js?v=20270101';
+import { createHelper } from './helper.js?v=20270101';
+import { languageOf, writeHello } from './languages.js?v=20270101';
+import { createOrb } from './orb.js?v=20270101';
+import { createPersonaPanel } from './persona.js?v=20270101';
+import { createReviewPanel } from './review.js?v=20270101';
+import { ChatSocket } from './ws-client.js?v=20270101';
 
 const STAGE_LABELS = { stt: '没能识别你的话', llm: '没能生成回复', tts: '没能念出这句话', start: '无法开始对话' };
 const BARGE_IN_LEVEL = 0.03;
@@ -16,6 +18,9 @@ const RECENT_SESSIONS = 5;
 const DENOISE_KEY = 'voicechat:denoise';
 const MODE_KEY = 'voicechat:mode';
 const CAPTIONS_KEY = 'voicechat:captions';
+const PAUSE_KEY = 'voicechat:pause'; // 后面接语言代码，每种语言分开记
+const NATIVE_LANGUAGE = 'zh'; // 和母语角色聊天不需要查说法、看小结
+const REVIEW_MIN_TURNS = 2;
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -32,13 +37,17 @@ const els = {
   status: $('status'),
   messages: $('messages'),
   errorBar: $('error-bar'),
+  reviewOffer: $('review-offer'),
   btnMic: $('btn-mic'),
   micLabel: $('mic-label'),
   btnStop: $('btn-stop'),
+  btnHelp: $('btn-help'),
+  btnSend: $('btn-send'),
   textForm: $('text-form'),
   textInput: $('text-input'),
   settings: $('settings'),
   chkDenoise: $('chk-denoise'),
+  rngPause: $('rng-pause'),
 };
 
 const player = new AudioPlayer();
@@ -52,12 +61,23 @@ const personaPanel = createPersonaPanel({
   onDeleted: () => {
     if (inChat()) history.back();
     else refreshSessions();
+    els.reviewOffer.hidden = true;
   },
+});
+const helper = createHelper({
+  getSessionId: () => sessionId, // 重连后可能换了会话，用的时候再取
+  onSpeak: (text) => talking || sayPhrase(persona, text).catch((error) => showError(`没能念出这句话：${error.message}`)),
+  onChange: syncHelper,
+});
+const reviewPanel = createReviewPanel({
+  onSpeak: (target, text) => sayPhrase(target, text).catch((error) => alert(`没能念出这句话：${error.message}`)),
+  onClose: stopPhrase,
 });
 
 let persona = null;
 let socket = null;
 let sessionId = null;
+let turns = 0; // 这次进来说了几句，够多才在离开后提示看小结
 let userSpoke = false; // 服务端不保留用户没说过话的会话，断线时据此决定续聊还是重来
 let serverState = 'idle';
 let connection = 'offline'; // connecting | online | reconnecting | offline
@@ -72,6 +92,9 @@ let mode = localStorage.getItem(MODE_KEY) === 'auto' ? 'auto' : 'ptt';
 let muted = false; // 自动聆听模式下临时关掉麦克风
 let talking = false;
 let talkStartedAt = 0;
+let pressedToTalk = false;
+let phraseRequest = 0;
+let phrasePlaying = false; // 正在播的是示范句，不是 AI 的回复
 let loudFrames = 0;
 let micLevel = 0;
 let hint = '';
@@ -88,6 +111,8 @@ function inChat() {
 function enterChat(target, resumeId = null, push = true) {
   personaPanel.stopPreview();
   player.unlock();
+  els.reviewOffer.hidden = true;
+  turns = 0;
   if (push) history.pushState({ view: 'chat' }, '');
   els.home.hidden = true;
   els.chat.hidden = false;
@@ -103,6 +128,7 @@ function leaveChat() {
   $('persona-editor').close();
   els.chat.hidden = true;
   els.home.hidden = false;
+  offerReview();
   refreshSessions();
 }
 
@@ -123,7 +149,8 @@ function closeSession() {
   socket = null; // 先置空：旧连接的关闭回调不会再触发重连
   old?.close();
   talking = false;
-  player.stop();
+  helper.close();
+  stopPhrase();
   connection = 'offline';
   serverState = 'idle';
 }
@@ -137,6 +164,7 @@ async function startSession(target, resumeId = null) {
   closeSession();
   persona = target;
   sessionId = resumeId;
+  if (!resumeId) turns = 0;
   userSpoke = Boolean(resumeId);
   reconnectAttempts = 0;
   resetTranscript();
@@ -147,6 +175,8 @@ async function startSession(target, resumeId = null) {
   els.currentPersona.textContent = persona.name;
   els.currentLanguage.textContent = persona.deleted ? '角色已删除，只能回看' : languageOf(persona.language).name;
   writeHello(els.orbWord, persona);
+  els.btnHelp.hidden = !isForeign(persona);
+  syncPause();
   connection = persona.deleted ? 'offline' : 'connecting';
 
   if (resumeId) {
@@ -179,6 +209,7 @@ function connect() {
   socket = chat;
   chat.connect({
     type: 'start', persona_id: persona.id, session_id: sessionId, mode: serverMode(), denoise: els.chkDenoise.checked,
+    pause_ms: els.rngPause.valueAsNumber,
   });
 }
 
@@ -224,9 +255,11 @@ function onEvent(event) {
       break;
     case 'transcript':
       assistantBubble = null; // 上一条回复被打断时收不到 reply_done，这里兜底
-      player.stop(); // 说话声小没触发前端打断时，确认是新一轮再停掉旧回复
+      stopPhrase(); // 说话声小没触发前端打断时，确认是新一轮再停掉旧回复
+      if (!helper.busy) helper.close(); // 说出来了，示范句可以收起
       addMessage('user', event.text);
       userSpoke = true;
+      turns++;
       heardTranscript = true;
       break;
     case 'reply_delta':
@@ -240,6 +273,8 @@ function onEvent(event) {
       assistantBubble = null;
       break;
     case 'audio_start':
+      phraseRequest++; // AI 开口了，还没下载完的示范句不再插进来
+      phrasePlaying = false;
       audioChunks = [];
       audioFormat = event.format || 'mp3';
       audioSampleRate = event.sample_rate || 24000;
@@ -324,8 +359,16 @@ function statusText(state) {
   if (state === 'thinking') return '想一想';
   if (state === 'speaking') return '正在说话';
   if (hint) return hint;
+  if (helper.asking) return '用中文说出你想说的';
+  if (helper.busy) return '正在查怎么说';
   if (mode === 'ptt') return '按住按钮说话';
   return muted || !capture.active ? '麦克风已暂停' : '直接说，我在听';
+}
+
+function micLabel(hold, micOn) {
+  if (helper.asking) return talking ? '松开就查' : '按住说中文';
+  if (hold) return talking ? '松开发送' : '按住说话';
+  return micOn ? '暂停麦克风' : '打开麦克风';
 }
 
 function setHint(text) {
@@ -343,15 +386,17 @@ function tick(now) {
   if (!inChat()) return;
   const state = displayState();
   const micOn = capture.active && !muted;
+  const hold = holdToTalk();
   // 自动聆听空闲时也跟着麦克风动，让人看得出来它在听
-  const listening = state === 'listening' || (state === 'idle' && mode === 'auto' && micOn);
+  const listening = state === 'listening' || (state === 'idle' && mode === 'auto' && micOn && !helper.busy);
   const level = state === 'speaking' ? player.level * 6 : listening && micOn ? micLevel * 9 : 0;
   drawOrb(listening ? 'listening' : state, Math.min(1, level), now);
 
   setText(els.status, statusText(state));
   els.btnStop.disabled = !(state === 'speaking' || state === 'thinking');
-  els.btnMic.classList.toggle('recording', mode === 'ptt' ? talking && capture.active : micOn);
-  setText(els.micLabel, mode === 'ptt' ? (talking ? '松开发送' : '按住说话') : (micOn ? '暂停麦克风' : '打开麦克风'));
+  els.btnMic.classList.toggle('recording', hold ? talking && capture.active : micOn);
+  els.btnHelp.disabled = connection !== 'online';
+  setText(els.micLabel, micLabel(hold, micOn));
   requestAnimationFrame(tick);
 }
 
@@ -391,6 +436,15 @@ function renderSessions() {
       enterChat(found ?? { name: session.persona_name || '已删除的角色', language: '', deleted: true }, session.id);
     });
 
+    const target = personaPanel.find(session.persona_id);
+    const review = document.createElement('button');
+    review.type = 'button';
+    review.className = 'text';
+    review.textContent = '小结';
+    review.setAttribute('aria-label', `查看小结：${session.title}`);
+    review.hidden = !target || !isForeign(target);
+    review.addEventListener('click', () => openReview(target, session.id));
+
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.className = 'text';
@@ -400,12 +454,13 @@ function renderSessions() {
       if (!confirm('删除这段聊天记录？删除后无法恢复。')) return;
       try {
         await api.deleteSession(session.id);
+        if (session.id === sessionId) els.reviewOffer.hidden = true;
       } catch (error) {
         showHomeError(`没有删除成功：${error.message}`);
       }
       refreshSessions();
     });
-    li.append(open, remove);
+    li.append(open, review, remove);
     return li;
   }));
 }
@@ -481,7 +536,15 @@ function serverMode() {
   return mode === 'auto' && !muted ? 'auto' : 'ptt';
 }
 
+/** 查说法时，自动聆听模式也改成按住说，免得把中文送进对话。 */
+function holdToTalk() {
+  return mode === 'ptt' || helper.asking;
+}
+
 function sendFrame(buffer) {
+  if (helper.asking && talking) helper.addFrame(buffer);
+  // 示范句外放时的回声不能当成用户在说话
+  if (helper.busy || (phrasePlaying && player.playing)) return;
   socket?.sendBinary(buffer);
 }
 
@@ -492,7 +555,7 @@ function onLevel(level) {
 
 function detectBargeIn(level) {
   // 服务端发完音频就回到 idle，但本地可能还在播，这段时间也要能打断
-  if (mode !== 'auto' || !(isAiTurn() || player.playing)) {
+  if (mode !== 'auto' || helper.busy || !(isAiTurn() || player.playing)) {
     loudFrames = 0;
     return;
   }
@@ -506,7 +569,7 @@ function isAiTurn() {
 
 function bargeIn() {
   loudFrames = 0;
-  player.stop();
+  stopPhrase();
   if (isAiTurn()) socket?.send({ type: 'interrupt' });
 }
 
@@ -518,7 +581,7 @@ function micErrorText(error) {
 }
 
 async function startTalking() {
-  if (mode !== 'ptt' || talking || !socket?.isOpen()) return;
+  if (!holdToTalk() || talking || !socket?.isOpen()) return;
   talking = true;
   setHint('');
   const startedAt = talkStartedAt = performance.now();
@@ -531,7 +594,12 @@ async function startTalking() {
   }
   // 打开麦克风期间已经松手，或者松手后又按了一次（由后一次负责）
   if (!talking || startedAt !== talkStartedAt) return;
-  player.stop();
+  if (helper.asking) {
+    bargeIn();
+    helper.clearAudio();
+    return;
+  }
+  stopPhrase();
   socket?.send({ type: 'listen' });
 }
 
@@ -539,9 +607,13 @@ function stopTalking() {
   if (!talking) return;
   talking = false;
   const recorded = capture.active;
-  capture.stop();
+  if (serverMode() === 'ptt') capture.stop();
   const tooShort = performance.now() - talkStartedAt < SHORT_PRESS_MS;
   if (tooShort) setHint('按住别松，说完再放开');
+  if (helper.asking) {
+    if (recorded && !tooShort) helper.submitAudio();
+    return;
+  }
   if (recorded) socket?.send({ type: tooShort ? 'interrupt' : 'end_of_speech' }); // 误触的录音不送去识别
 }
 
@@ -583,7 +655,8 @@ document.querySelectorAll('[data-mode]').forEach((el) => {
 });
 
 els.btnMic.addEventListener('pointerdown', (event) => {
-  if (mode !== 'ptt') return;
+  pressedToTalk = holdToTalk();
+  if (!pressedToTalk) return;
   event.preventDefault();
   els.btnMic.setPointerCapture(event.pointerId);
   startTalking();
@@ -592,7 +665,9 @@ els.btnMic.addEventListener('pointerup', stopTalking);
 els.btnMic.addEventListener('pointercancel', stopTalking);
 els.btnMic.addEventListener('contextmenu', (event) => event.preventDefault()); // 手机长按会弹菜单
 els.btnMic.addEventListener('click', () => {
-  if (mode !== 'auto') return;
+  const held = pressedToTalk; // 松手后紧跟着的 click，不是要开关麦克风
+  pressedToTalk = false;
+  if (held || holdToTalk()) return;
   muted = capture.active;
   if (muted) closeAutoMic();
   else openAutoMic();
@@ -604,7 +679,7 @@ els.chat.addEventListener('click', (event) => {
 });
 
 document.addEventListener('keydown', (event) => {
-  if (event.code !== 'Space' || !inChat() || mode !== 'ptt' || document.querySelector('dialog[open]')) return;
+  if (event.code !== 'Space' || !inChat() || !holdToTalk() || document.querySelector('dialog[open]')) return;
   const control = event.target.closest?.('input, textarea, select, button');
   if (control && control !== els.btnMic) return;
   event.preventDefault();
@@ -621,12 +696,88 @@ els.textForm.addEventListener('submit', (event) => {
   event.preventDefault();
   const text = els.textInput.value.trim();
   if (!text || !socket?.isOpen()) return;
-  player.stop();
+  if (helper.asking) {
+    helper.submitText(text);
+    els.textInput.value = '';
+    return;
+  }
+  stopPhrase();
   socket.send({ type: 'text', text });
   els.textInput.value = '';
 });
 
+// ---------- 这句怎么说与小结 ----------
+
+function isForeign(target) {
+  return !target.deleted && target.language !== NATIVE_LANGUAGE;
+}
+
+/** 用角色的声音念一句示范。 */
+async function sayPhrase(target, text) {
+  bargeIn(); // 主动要听示范，AI 先停下
+  const current = phraseRequest;
+  const audio = await api.speak(target, text);
+  if (current !== phraseRequest) return;
+  phrasePlaying = true;
+  player.enqueue(audio);
+}
+
+function stopPhrase() {
+  phraseRequest++;
+  phrasePlaying = false;
+  player.stop();
+}
+
+function syncHelper() {
+  els.btnHelp.setAttribute('aria-pressed', String(helper.asking));
+  els.textInput.placeholder = helper.asking ? '用中文打出你想说的' : '也可以直接打字';
+  els.btnSend.textContent = helper.asking ? '查一下' : '发送';
+}
+
+els.btnHelp.addEventListener('click', () => {
+  stopTalking();
+  if (helper.asking) {
+    helper.close();
+    return;
+  }
+  // 多半是话说到一半卡住了：半句话作废，AI 已经接话的也先停下
+  stopPhrase();
+  if (serverState !== 'idle') socket?.send({ type: 'interrupt', discard: true });
+  helper.open(persona);
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && !document.querySelector('dialog[open]')) helper.close();
+});
+
+function openReview(target, id) {
+  els.reviewOffer.hidden = true;
+  player.unlock();
+  reviewPanel.open(target, id);
+}
+
+function offerReview() {
+  els.reviewOffer.hidden = !isForeign(persona) || turns < REVIEW_MIN_TURNS;
+  els.reviewOffer.dataset.lang = persona.language;
+  $('review-offer-text').textContent = `刚才和「${persona.name}」聊了 ${turns} 句，看看哪几句可以说得更自然。`;
+  if (!els.reviewOffer.hidden) window.scrollTo(0, 0);
+}
+$('btn-review-offer').addEventListener('click', () => openReview(persona, sessionId));
+
 // ---------- 设置 ----------
+
+function showPause() {
+  $('out-pause').textContent = `${els.rngPause.valueAsNumber / 1000} 秒`;
+}
+
+function syncPause() {
+  els.rngPause.value = localStorage.getItem(`${PAUSE_KEY}:${persona.language}`) ?? languageOf(persona.language).pause;
+  showPause();
+}
+els.rngPause.addEventListener('input', showPause);
+els.rngPause.addEventListener('change', () => {
+  localStorage.setItem(`${PAUSE_KEY}:${persona.language}`, els.rngPause.value);
+  socket?.send({ type: 'pause', ms: els.rngPause.valueAsNumber });
+});
 
 if (localStorage.getItem(DENOISE_KEY) === 'off') els.chkDenoise.checked = false;
 els.chkDenoise.addEventListener('change', () => {

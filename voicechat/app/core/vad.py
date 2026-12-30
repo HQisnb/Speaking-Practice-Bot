@@ -4,6 +4,8 @@ from app.core.audio import pcm16_to_float32
 
 FRAME_MS = 20
 FRAME_BYTES = 320 * 2  # 16kHz、16bit、20ms
+SILENCE_MS = 450
+SILENCE_RANGE_MS = (300, 3000)
 
 
 class EndpointDetector:
@@ -13,14 +15,19 @@ class EndpointDetector:
         self,
         threshold: float = 0.012,
         start_frames: int = 3,
-        silence_ms: int = 450,
+        silence_ms: int = SILENCE_MS,
         min_speech_ms: int = 300,
     ):
         self._threshold = threshold
         self._start_frames = start_frames
-        self._silence_frames = silence_ms // FRAME_MS
+        self.set_silence(silence_ms)
         self._min_speech_frames = min_speech_ms // FRAME_MS
         self.reset()
+
+    def set_silence(self, silence_ms: int) -> None:
+        """停顿多久算说完；说话途中也可以改，从下一帧生效。"""
+        low, high = SILENCE_RANGE_MS
+        self._silence_frames = min(high, max(low, silence_ms)) // FRAME_MS
 
     def reset(self) -> None:
         self._speaking = False

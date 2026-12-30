@@ -1,5 +1,5 @@
-import { api } from './api.js?v=20261231';
-import { LANGUAGES, languageOf, writeHello } from './languages.js?v=20261231';
+import { api } from './api.js?v=20270101';
+import { LANGUAGES, languageOf, writeHello } from './languages.js?v=20270101';
 
 const GENDERS = { Female: '女', Male: '男' };
 const FILTER_KEY = 'voicechat:language';

@@ -168,6 +168,17 @@ input[type="checkbox"] { width: 22px; height: 22px; margin: 0; flex: none; accen
   .card-new .card-main { grid-template-columns: auto; }
 }
 
+.offer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-top: 24px;
+  padding: 16px 20px;
+  border-radius: 20px;
+  background: var(--accent-soft);
+}
+
 #recent { margin-top: 48px; }
 #session-list { margin: 8px 0 12px; }
 #session-list li { display: flex; align-items: center; border-bottom: 1px solid var(--border); }
@@ -232,6 +243,8 @@ input[type="checkbox"] { width: 22px; height: 22px; margin: 0; flex: none; accen
 .segmented button { flex: 1; min-height: 38px; padding: 0 14px; border-radius: 9px; font-size: 15px; color: var(--muted); }
 .segmented button[aria-pressed="true"] { background: var(--segment); color: var(--text); }
 #btn-stop { grid-area: 1 / 2; }
+#btn-help { grid-area: 2 / 2; padding: 0 12px; font-size: 15px; }
+#controls:has(#btn-help:not([hidden])) #btn-mic { grid-column: 1; }
 #btn-mic {
   grid-column: 1 / -1;
   min-height: 64px;
@@ -252,6 +265,21 @@ input[type="checkbox"] { width: 22px; height: 22px; margin: 0; flex: none; accen
 }
 #btn-mic.recording { box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 30%, transparent); }
 #text-form { display: flex; gap: 8px; }
+
+#helper {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0 8px;
+  padding: 6px 6px 6px 16px;
+  border-radius: 16px;
+  background: var(--accent-soft);
+}
+#helper-asked { font-size: 14px; overflow-wrap: anywhere; }
+#btn-helper-close { grid-area: 1 / 2; }
+#helper-phrase { padding-bottom: 6px; font-size: 20px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+#btn-helper-listen { background: var(--accent); color: #fff; }
+#btn-helper-listen:hover { filter: brightness(1.1); }
 
 .readonly { grid-template-rows: auto 0 minmax(0, 1fr) auto; }
 .readonly #stage, .readonly #controls, .readonly #text-form, .readonly #btn-settings { display: none; }
@@ -274,12 +302,23 @@ input[type="checkbox"] { width: 22px; height: 22px; margin: 0; flex: none; accen
   #chat:not(.readonly) #messages { padding: 24px 20px 32px; }
 }
 
+/* 手机上看示范句时缩小声波圆，留住前面的对话 */
+@media (max-width: 959px) {
+  #chat:has(#helper:not([hidden])) #orb { width: 76px; }
+  #chat:has(#helper:not([hidden])) #orb-word { display: none; }
+}
+@media (max-width: 359px) {
+  .segmented button { padding: 0 6px; }
+}
+
 /* 横屏手机、弹出键盘时，把空间让给文字 */
 @media (max-height: 560px) and (max-width: 959px) {
   #orb { display: none; }
   #controls { grid-template-columns: auto 1fr auto; }
   #btn-mic { grid-area: 1 / 2; min-height: 44px; font-size: 16px; }
   #btn-stop { grid-area: 1 / 3; }
+  #btn-help { grid-area: 1 / 4; }
+  #controls:has(#btn-help:not([hidden])) #btn-mic { grid-area: 1 / 2; }
   #stage { padding-bottom: 0; }
   #chat footer { padding-top: 4px; padding-bottom: calc(8px + env(safe-area-inset-bottom)); gap: 8px; }
 }
@@ -298,6 +337,23 @@ dialog::backdrop { background: rgb(0 0 0 / 0.45); }
 #settings[open] { display: grid; gap: 12px; }
 #settings .primary { width: 100%; }
 .switch { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 8px 0; }
+.range { display: grid; gap: 4px; padding-bottom: 8px; }
+.range small { font-size: 13px; color: var(--muted); }
+
+#review { width: min(520px, calc(100vw - 32px)); }
+#review .primary { width: 100%; }
+#review-status { margin-top: 8px; }
+#btn-review-retry { margin-top: 12px; }
+#review-tips { list-style: none; margin: 8px 0 0; padding: 0; }
+#review-tips li { padding: 16px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+#review-tips li:first-child { border-top: 0; }
+.said { color: var(--muted); }
+.better { margin: 2px 0 6px; font-size: 19px; font-weight: 600; line-height: 1.35; color: var(--accent-text); }
+.why { font-size: 14px; }
+#review-tips .quiet { margin-top: 10px; }
+#review-note { font-size: 13px; color: var(--muted); }
+#review form { margin-top: 16px; }
+
 .switch small { display: block; font-size: 13px; color: var(--muted); }
 
 .drawer {

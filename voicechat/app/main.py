@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import routes_personas, routes_sessions, routes_voices, ws_chat
+from app.api import routes_learning, routes_personas, routes_sessions, routes_voices, ws_chat
 from app.config import BASE_DIR, Settings
 from app.providers.registry import ProviderRegistry
 from app.store.db import SessionStore
@@ -36,6 +36,7 @@ def create_app() -> FastAPI:
     app.include_router(routes_personas.router)
     app.include_router(routes_voices.router)
     app.include_router(routes_sessions.router)
+    app.include_router(routes_learning.router)
     app.include_router(ws_chat.router)
     app.mount("/static", WebFiles(directory=BASE_DIR / "web"), name="static")
 

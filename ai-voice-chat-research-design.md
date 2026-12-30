@@ -304,12 +304,14 @@ voicechat/
 │  │  ├─ routes_personas.py      # 风格 CRUD
 │  │  ├─ routes_voices.py        # 音色列表 / 试听
 │  │  ├─ routes_sessions.py      # 会话与历史
+│  │  ├─ routes_learning.py      # 查一句怎么说 / 聊天小结
 │  │  └─ ws_chat.py              # /ws/chat 会话通道
 │  ├─ core/
 │  │  ├─ session.py              # ChatSession：一轮对话的编排与状态机
 │  │  ├─ prompts.py              # 风格 → System Prompt
 │  │  ├─ splitter.py             # 流式分句
 │  │  ├─ vad.py                  # 端点检测
+│  │  ├─ learning.py             # 查说法与小结的提示词、结果校验
 │  │  ├─ reasoning.py            # 过滤推理模型混在正文里的 <think> 思考内容
 │  │  └─ audio.py                # PCM 工具（int16 ↔ float32、WAV 封装）
 │  ├─ providers/
@@ -332,6 +334,8 @@ voicechat/
 │     ├─ audio-player.js         # Web Audio 播放队列：PCM 流式播放 + 起音补偿
 │     ├─ ws-client.js            # 连接 / 事件分发
 │     ├─ persona.js              # 风格管理
+│     ├─ helper.js               # 「这句怎么说」
+│     ├─ review.js               # 聊天小结
 │     └─ app.js                  # 页面状态与交互
 ├─ scripts/                      # 冒烟测试：smoke_stt.py / smoke_llm.py / smoke_tts.py
 ├─ tests/                        # test_core.py（分句 / 端点检测 / 提示词）、test_chat.py（WebSocket 集成）
@@ -570,13 +574,14 @@ JSON 文本帧传控制事件，二进制帧传音频。
 
 | 方向 | 类型 | 内容 |
 | --- | --- | --- |
-| 客户端 → 服务端 | `start` | `{session_id?, persona_id, mode: "ptt" \| "auto", denoise?: bool}`，必须是第一条消息 |
+| 客户端 → 服务端 | `start` | `{session_id?, persona_id, mode: "ptt" \| "auto", denoise?: bool, pause_ms?: int}`，必须是第一条消息 |
 | 客户端 → 服务端 | 二进制 | PCM16 帧（16kHz 单声道，20ms 一帧） |
 | 客户端 → 服务端 | `listen` | 开始聆听（按键说话模式：按下按钮）；若上一轮还在进行会先打断 |
 | 客户端 → 服务端 | `end_of_speech` | 用户松开按钮（按键说话模式） |
-| 客户端 → 服务端 | `interrupt` | 打断当前回复 |
+| 客户端 → 服务端 | `interrupt` | 打断当前回复；带 `discard: true` 时，自动聆听中说到一半的话也作废 |
 | 客户端 → 服务端 | `mode` | `{mode: "ptt" \| "auto"}`，切换按键说话 / 自动监听 |
 | 客户端 → 服务端 | `denoise` | `{enabled: bool}`，会话中途开关降噪 |
+| 客户端 → 服务端 | `pause` | `{ms: int}`，自动聆听时停顿多久算说完（300–3000） |
 | 客户端 → 服务端 | `text` | 文字输入（调试 / 兜底） |
 | 客户端 → 服务端 | `retry` | LLM 失败后重试上一轮 |
 | 客户端 → 服务端 | `stop` | 结束 session |
@@ -598,10 +603,13 @@ JSON 文本帧传控制事件，二进制帧传音频。
 | PUT | `/api/personas/{id}` | 修改风格 |
 | DELETE | `/api/personas/{id}` | 删除风格 |
 | GET | `/api/voices?lang=zh-CN` | 可选音色列表（来自当前 TTS Provider） |
-| GET | `/api/voices/{id}/preview` | 音色试听样本（audio/mpeg） |
+| GET | `/api/voices/{id}/preview` | 音色试听样本（audio/mpeg）；可带 `text` 朗读指定句子（最长 300 字） |
 | GET | `/api/sessions` | 会话列表（最近 50 条） |
 | GET | `/api/sessions/{id}/messages` | 历史消息 |
 | DELETE | `/api/sessions/{id}` | 删除会话 |
+| POST | `/api/transcribe?lang=zh` | 识别一段 PCM16 录音（最长 1 分钟），不进入对话 |
+| POST | `/api/sessions/{id}/phrase` | 查一句话用角色的语言怎么说 |
+| POST | `/api/sessions/{id}/review` | 生成聊天小结，没有新消息时返回上次的结果 |
 | GET | `/api/health` | 当前各环节的 Provider 配置 |
 
 会话由 WebSocket 的 `start` 消息创建（不带 `session_id` 即新建），没有单独的创建接口。
@@ -620,6 +628,9 @@ CREATE TABLE sessions (
 
 CREATE TABLE messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, role TEXT, content TEXT, interrupted INTEGER DEFAULT 0, created_at TEXT);
+
+CREATE TABLE reviews (
+  session_id TEXT PRIMARY KEY, last_message_id INTEGER NOT NULL, content TEXT NOT NULL);
 ```
 
 上下文窗口：System Prompt + 最近 N 条消息（默认 12 条）；更早的消息后续可做摘要压缩。
@@ -716,13 +727,13 @@ class ChatSession:
 
 **分句规则**：遇到句末标点（`。！？!?；;` 及后跟空格的英文句点）即切出；缓冲区超过约 60 字仍未遇到句末标点，则在最后一个逗号处切分，避免长句拖慢首句。
 
-**端点检测（起步版）**：每 20ms 帧计算 RMS；连续若干帧高于阈值视为开始说话；静音持续 ≥ 450ms 视为说完；总时长 < 300ms 丢弃。后续可替换为 silero-vad。
+**端点检测（起步版）**：每 20ms 帧计算 RMS；连续若干帧高于阈值视为开始说话；静音持续 ≥ 450ms 视为说完（外语角色默认 1 秒，可调，见 4.22）；总时长 < 300ms 丢弃。后续可替换为 silero-vad。
 
 ### 4.12 延迟预算
 
 | 环节 | 预估 | 实测（本机，4.3 秒语音） | 优化手段 |
 | --- | --- | --- | --- |
-| 判断说完 | 0.45s（静音阈值） | — | 缩短阈值；按键说话模式可立即结束 |
+| 判断说完 | 0.45s（静音阈值；外语角色默认 1s） | — | 缩短阈值；按键说话模式可立即结束 |
 | STT | 0.3–1.0s | GPU 0.2s；CPU int8 3.9s | GPU、更小模型、流式 ASR |
 | LLM 首 token | 0.3–1.0s | 1.1s（MiniMax-M3，关闭思考） | 关闭思考过程、更小模型、缩短上下文 |
 | 首句生成完 | 0.3–0.8s | 0.3s | 提示词强制短句 |
@@ -918,6 +929,19 @@ edge-tts 是微软非官方免费接口，到达速率随限流波动（实测 1
 - **断线重连**：按 1/2/4/8 秒间隔重试。用户说过话就带 `session_id` 续聊，否则重新开始（只有开场白的会话服务端不保留）。
 - **误触**：按住说话不足 0.3 秒视为误触，前端发 `interrupt` 作废，不送识别。
 - **缓存**：静态文件返回 `Cache-Control: no-cache`，Service Worker 改为网络优先，更新后不会混用新旧脚本。
+
+### 4.22 口语学习辅助（已实现）
+
+对话本身的流程不变，AI 仍然不在聊天中纠错。前两项只用于外语角色，中文角色不显示。
+
+- **聊天小结**：聊满 2 句后返回首页时出现「看小结」，「最近聊过」里的旧会话也能打开。内容是一句做得好的地方，加最多 3 句「原话 → 更自然的说法」，可以用角色的声音听一遍。
+  - 用户点开才调用 LLM，不点不花额度；结果存进 `reviews` 表，之后没有新消息就直接复用。
+  - 模型引用的原话必须能在用户说过的话里找到，对不上的丢掉，避免纠正用户没说过的句子。
+  - 文字来自语音识别，提示词要求忽略标点和明显听错的词，界面上也注明可能是识别错误。
+- **这句怎么说**：卡壳时点按钮，用中文说或打字，换回一句符合当前对话的外语并读出来，用户照着说即可接着聊。
+  - 中文录音走单独的识别接口，不进对话记录，AI 不会接话。
+  - 自动聆听时，查询和朗读期间不上传麦克风声音，说到一半的话作废，避免 AI 误以为轮到自己。
+- **停顿时长可调**：自动聆听时停顿多久算说完，中文默认 0.45 秒，外语默认 1 秒（边想边说容易被抢话）。设置里可调 0.3–2.5 秒，按语言分别记住，拖动后立即生效。代价是自动聆听时外语回复晚约 0.55 秒；按住说话不受影响。
 
 ---
 
