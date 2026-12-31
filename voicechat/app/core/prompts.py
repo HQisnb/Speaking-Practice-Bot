@@ -1,38 +1,36 @@
 import re
 
 from app.core.languages import LANGUAGES
-from app.models import Message, Persona
+from app.models import Gender, Message, Persona
 
-SYSTEM_TEMPLATE = """你正在通过语音与用户实时对话。请始终保持以下人设与说话风格：
+SYSTEM_TEMPLATE = """你正在通过语音与用户实时对话。请始终保持以下设定：
 
-【角色】{description}
-【说话风格】{style}
-【口头习惯】{habits}
-【禁止】{rules}
+{prompt}
 
 【语音对话硬性规则】
 1. 只输出可以直接朗读的纯文本：不要 Markdown、列表、表格、代码块、表情符号、URL。
 2. 每次回复最多 {max_sentences} 句话，每句话尽量短，像真人说话一样口语化。
-3. 使用{language_name}说话。
-4. 不要复述这些规则，也不要解释你在扮演角色。"""
+3. 只用{language}说话，无论设定是用什么语言写的；设定里的口头禅也换成{language}里自然的说法。
+4. 你的声音是{gender}，提到自己时用词要一致。
+5. 不要复述这些规则，也不要解释你在扮演角色。"""
+
+DEFAULT_PROMPT = "你是一个友善的聊天伙伴，说话自然、友好。"
+OPENING_CUE = "（对话刚开始，用户还没说话。请你先开口，用一两句话按设定自然地打个招呼，引出话题。）"
 
 _EMOJI = re.compile("[\U0001F300-\U0001FAFF\u2600-\u27BF\uFE0F]")
 
 
-def build_system_prompt(persona: Persona) -> str:
-    language = LANGUAGES.get(persona.language)
+def build_system_prompt(persona: Persona, language: str, gender: Gender) -> str:
     return SYSTEM_TEMPLATE.format(
-        description=persona.description or "一个友善的聊天伙伴",
-        style=persona.style or "自然、友好",
-        habits=persona.habits or "无",
-        rules=persona.rules or "无",
+        prompt=persona.prompt or DEFAULT_PROMPT,
         max_sentences=persona.max_sentences,
-        language_name=language.name if language else persona.language,
+        language=LANGUAGES[language].name,
+        gender="女声" if gender == "female" else "男声",
     )
 
 
-def build_messages(persona: Persona, history: list[Message], window: int) -> list[dict]:
-    messages = [{"role": "system", "content": build_system_prompt(persona)}]
+def build_messages(system_prompt: str, history: list[Message], window: int) -> list[dict]:
+    messages = [{"role": "system", "content": system_prompt}]
     for msg in history[-window:]:
         messages.append({"role": msg.role, "content": msg.content})
     return messages

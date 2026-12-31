@@ -14,7 +14,7 @@
 | 语音识别 STT | **faster-whisper**（本地，MIT，99 种语言） | SenseVoice（中文更准）/ Groq Whisper API（免部署）/ Azure / 阿里云 Paraformer |
 | 语音增强降噪 | **sherpa-onnx GTCRN**（本地，模型仅 536KB，已接入，默认开启、前端可关） | dpdfnet 系列 / WebRTC 内置 noiseSuppression（已有） |
 | 大模型 LLM | **MiniMax-M3**（已接入，OpenAI 兼容） | 智谱 GLM-4.7-Flash（免费）/ DeepSeek-flash / Ollama 本地（完全离线） |
-| 语音合成 TTS | **edge-tts**（免费、约 300+ 音色，可调语速音调）· **sherpa-onnx Kokoro 本地离线版已接入**（103 个中文音色，不受限流影响） | sherpa-onnx（Kokoro / Matcha，本地离线）/ Azure / ElevenLabs / OpenAI |
+| 语音合成 TTS | **edge-tts**（免费、约 300+ 音色，可调语速音调）· **sherpa-onnx Kokoro 本地离线版已接入**（只念中文，不受限流影响） | sherpa-onnx（Kokoro / Matcha，本地离线）/ Azure / ElevenLabs / OpenAI |
 | 通信方式 | **FastAPI + WebSocket**，浏览器 AudioWorklet 采集 PCM | — |
 | 存储 | **SQLite**（风格 / 会话 / 消息） | — |
 
@@ -35,7 +35,7 @@
 | F3 | 回复文本 + 用户选择的音色 → 生成语音并播放 |
 | F4 | 多轮循环，直到用户关闭 session；保留上下文 |
 | F5 | 用户可创建 / 编辑 / 删除自己的对话风格（人设） |
-| F6 | 用户可选择 AI 音色，并试听 |
+| F6 | 用户可选择对话语言和声音（每种语言一女一男），并试听；任何风格都能配任何声音 |
 | F7 | 本期只做 Web（桌面浏览器优先，兼容手机浏览器） |
 
 ### 1.2 非功能需求
@@ -302,12 +302,14 @@ voicechat/
 │  ├─ api/
 │  │  ├─ deps.py                 # 从 app.state 取存储与 Provider
 │  │  ├─ routes_personas.py      # 风格 CRUD
-│  │  ├─ routes_voices.py        # 音色列表 / 试听
+│  │  ├─ routes_voices.py        # 声音列表 / 试听
 │  │  ├─ routes_sessions.py      # 会话与历史
 │  │  ├─ routes_learning.py      # 查一句怎么说 / 聊天小结
 │  │  └─ ws_chat.py              # /ws/chat 会话通道
 │  ├─ core/
 │  │  ├─ session.py              # ChatSession：一轮对话的编排与状态机
+│  │  ├─ languages.py            # 支持的对话语言
+│  │  ├─ voices.py               # 每种语言的女声和男声
 │  │  ├─ prompts.py              # 风格 → System Prompt
 │  │  ├─ splitter.py             # 流式分句
 │  │  ├─ vad.py                  # 端点检测
@@ -324,7 +326,8 @@ voicechat/
 │  │  ├─ tts_edge.py
 │  │  └─ tts_openai_compat.py
 │  └─ store/
-│     └─ db.py                   # SQLite 读写
+│     ├─ db.py                   # SQLite 读写
+│     └─ migrate.py              # 老数据库升级
 ├─ web/                          # 前端（无构建步骤）
 │  ├─ index.html
 │  ├─ css/style.css
@@ -333,6 +336,8 @@ voicechat/
 │     ├─ audio-capture.js        # 麦克风 → PCM16 帧
 │     ├─ audio-player.js         # Web Audio 播放队列：PCM 流式播放 + 起音补偿
 │     ├─ ws-client.js            # 连接 / 事件分发
+│     ├─ languages.js            # 语言名称、招呼、默认停顿时长
+│     ├─ voices.js               # 选语言和声音、试听
 │     ├─ persona.js              # 风格管理
 │     ├─ helper.js               # 「这句怎么说」
 │     ├─ review.js               # 聊天小结
@@ -377,6 +382,8 @@ classDiagram
     class ChatSession {
         +str id
         +Persona persona
+        +str language
+        +str voice_id
         +list~Message~ history
         +str state
         +run()
@@ -395,24 +402,18 @@ classDiagram
     }
     class TTSProvider {
         <<interface>>
-        +list_voices(language) list~Voice~
         +synthesize(text, voice_id, rate, pitch, volume) AsyncIterator~bytes~
     }
     class Persona {
         +str id
         +str name
-        +str description
-        +str style
-        +str habits
-        +str rules
-        +str language
-        +str voice_id
+        +str prompt
         +str rate
         +str pitch
         +str volume
         +float temperature
         +int max_sentences
-        +str greeting
+        +bool speaks_first
     }
     class Message {
         +str role
@@ -430,14 +431,14 @@ classDiagram
     class SessionStore {
         +list_personas() list~Persona~
         +save_persona(p) Persona
-        +create_session(persona_id) str
+        +create_session(persona_id, language, voice) Session
         +save_message(session_id, role, content)
         +list_messages(session_id) list~Message~
     }
     class ProviderRegistry {
         +get_stt(name) STTProvider
         +get_llm(name) LLMProvider
-        +get_tts(name) TTSProvider
+        +tts(language, gender) TTSProvider, voice_id
     }
 
     ChatSession --> Persona
@@ -468,7 +469,6 @@ class LLMProvider(Protocol):
 
 class TTSProvider(Protocol):
     name: str
-    async def list_voices(self, language: str | None = None) -> list["Voice"]: ...
     async def synthesize(self, text: str, voice_id: str, rate: str = "+0%", pitch: str = "+0Hz", volume: str = "+0%") -> AsyncIterator[bytes]: ...
 ```
 
@@ -529,42 +529,35 @@ stateDiagram-v2
 
 ### 4.6 对话风格（Persona）设计
 
-风格同时影响**说什么**（提示词）和**怎么说**（音色、语速、音调）。
+风格就是用户自己写的一段提示词，决定 TA 是什么样的人、怎么说话。它不绑定语言和声音，开聊前在首页另选，任意搭配。
 
 **字段**
 
 | 字段 | 说明 | 示例 |
 | --- | --- | --- |
-| name | 风格名称 | 「毒舌但靠谱的朋友」 |
-| description | 角色身份 | 你是一个认识多年的老朋友 |
-| style | 说话风格与语气 | 幽默、直接、偶尔损人，但总能给出有用建议 |
-| habits | 口头习惯 | 喜欢用「说实话」「你听我说」开头 |
-| rules | 禁止事项 | 不说脏话；不进行人身攻击 |
-| language | 对话语言 | zh / en / ja |
-| voice_id | 音色 | zh-CN-YunxiNeural |
+| name | 风格名称 | 「毒舌影评人」 |
+| prompt | 提示词，用什么语言写都行 | 你是个毒舌但懂行的影评人，先吐槽，再认真给出看法 |
 | rate / pitch / volume | 语速 / 音调 / 音量 | +10% / +0Hz / +0% |
 | temperature | 创造力 | 0.8 |
 | max_sentences | 单次回复句数上限 | 3 |
-| greeting | 开场白 | 哟，又来找我聊天了？ |
+| speaks_first | 是否由 AI 先开口 | true |
 
 **System Prompt 模板（`core/prompts.py`）**
 
 ```text
-你正在通过语音与用户实时对话。请始终保持以下人设与说话风格：
+你正在通过语音与用户实时对话。请始终保持以下设定：
 
-【角色】{description}
-【说话风格】{style}
-【口头习惯】{habits}
-【禁止】{rules}
+{prompt}
 
 【语音对话硬性规则】
 1. 只输出可以直接朗读的纯文本：不要 Markdown、列表、表格、代码块、表情符号、URL。
 2. 每次回复最多 {max_sentences} 句话，每句话尽量短，像真人说话一样口语化。
-3. 使用 {language_name} 说话。
-4. 不要复述这些规则，也不要解释你在扮演角色。
+3. 只用{language}说话，无论设定是用什么语言写的；设定里的口头禅也换成{language}里自然的说法。
+4. 你的声音是{gender}，提到自己时用词要一致。
+5. 不要复述这些规则，也不要解释你在扮演角色。
 ```
 
-**内置预设**：温柔知心朋友、幽默损友、严格教练、专业顾问、英语口语陪练、模拟面试官、RPG 角色。用户可基于预设复制后修改。
+**内置预设**：温柔知心朋友、幽默损友、口语陪练、当地朋友、咖啡馆店员、感性文艺青年、高冷朋友，都可以修改或删除。
 
 **送入 TTS 前的文本清洗**：去掉 `* # _ ~`、代码块、emoji、URL；换行替换为逗号；避免 TTS 念出符号。
 
@@ -574,7 +567,7 @@ JSON 文本帧传控制事件，二进制帧传音频。
 
 | 方向 | 类型 | 内容 |
 | --- | --- | --- |
-| 客户端 → 服务端 | `start` | `{session_id?, persona_id, mode: "ptt" \| "auto", denoise?: bool, pause_ms?: int}`，必须是第一条消息 |
+| 客户端 → 服务端 | `start` | `{session_id?, persona_id, language, voice: "female" \| "male", mode: "ptt" \| "auto", denoise?: bool, pause_ms?: int}`，必须是第一条消息；续聊时沿用会话里存的语言和声音 |
 | 客户端 → 服务端 | 二进制 | PCM16 帧（16kHz 单声道，20ms 一帧） |
 | 客户端 → 服务端 | `listen` | 开始聆听（按键说话模式：按下按钮）；若上一轮还在进行会先打断 |
 | 客户端 → 服务端 | `end_of_speech` | 用户松开按钮（按键说话模式） |
@@ -602,13 +595,13 @@ JSON 文本帧传控制事件，二进制帧传音频。
 | POST | `/api/personas` | 新建风格 |
 | PUT | `/api/personas/{id}` | 修改风格 |
 | DELETE | `/api/personas/{id}` | 删除风格 |
-| GET | `/api/voices?lang=zh-CN` | 可选音色列表（来自当前 TTS Provider） |
-| GET | `/api/voices/{id}/preview` | 音色试听样本（audio/mpeg）；可带 `text` 朗读指定句子（最长 300 字） |
+| GET | `/api/voices` | 可选声音：每种语言一女一男 |
+| GET | `/api/voices/{language}/{gender}/preview` | 试听；可带 `rate`、`pitch`，以及 `text` 朗读指定句子（最长 300 字） |
 | GET | `/api/sessions` | 会话列表（最近 50 条） |
 | GET | `/api/sessions/{id}/messages` | 历史消息 |
 | DELETE | `/api/sessions/{id}` | 删除会话 |
 | POST | `/api/transcribe?lang=zh` | 识别一段 PCM16 录音（最长 1 分钟），不进入对话 |
-| POST | `/api/sessions/{id}/phrase` | 查一句话用角色的语言怎么说 |
+| POST | `/api/sessions/{id}/phrase` | 查一句话用这次聊天的语言怎么说 |
 | POST | `/api/sessions/{id}/review` | 生成聊天小结，没有新消息时返回上次的结果 |
 | GET | `/api/health` | 当前各环节的 Provider 配置 |
 
@@ -618,13 +611,12 @@ JSON 文本帧传控制事件，二进制帧传音频。
 
 ```sql
 CREATE TABLE personas (
-  id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT, style TEXT, habits TEXT, rules TEXT,
-  language TEXT DEFAULT 'zh', voice_id TEXT, rate TEXT DEFAULT '+0%', pitch TEXT DEFAULT '+0Hz', volume TEXT DEFAULT '+0%',
-  temperature REAL DEFAULT 0.7, max_sentences INTEGER DEFAULT 3, greeting TEXT,
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, prompt TEXT DEFAULT '', rate TEXT DEFAULT '+0%', pitch TEXT DEFAULT '+0Hz', volume TEXT DEFAULT '+0%',
+  temperature REAL DEFAULT 0.7, max_sentences INTEGER DEFAULT 3, speaks_first INTEGER DEFAULT 1,
   created_at TEXT, updated_at TEXT);
 
 CREATE TABLE sessions (
-  id TEXT PRIMARY KEY, persona_id TEXT, title TEXT, started_at TEXT, ended_at TEXT);
+  id TEXT PRIMARY KEY, persona_id TEXT, language TEXT DEFAULT '', voice TEXT DEFAULT 'female', title TEXT, started_at TEXT, ended_at TEXT);
 
 CREATE TABLE messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, role TEXT, content TEXT, interrupted INTEGER DEFAULT 0, created_at TEXT);
@@ -640,7 +632,7 @@ CREATE TABLE reviews (
 **三个区域**
 
 1. **对话区**：消息气泡（用户文本 / AI 文本）、状态指示（聆听中 / 思考中 / 说话中）、底部控制条（按住说话按钮、降噪开关、自动监听开关、停止 / 打断按钮）。
-2. **风格面板**：风格列表 + 编辑表单（角色、风格、习惯、规则、语言、音色下拉 + 试听按钮、语速 / 音调滑块、创造力）。
+2. **风格面板**：风格列表 + 编辑表单（名字、提示词，更多设置里有语速 / 音调滑块、创造力、是否先开口）；语言和声音在首页单独选。
 3. **会话面板**：历史会话列表。
 
 **采集（`pcm-worklet.js` 核心逻辑）**
@@ -783,8 +775,9 @@ LLM_TIMEOUT=20
 LLM_THINKING=disabled                 # 关闭推理模型的思考过程（MiniMax 专有）
 
 # TTS
-TTS_PROVIDER=edge                    # edge | openai_compat
-TTS_DEFAULT_VOICE=zh-CN-XiaoxiaoNeural
+TTS_PROVIDER=edge                    # edge | sherpa | openai_compat；声音在 app/core/voices.py 里选
+TTS_VOICE_FEMALE=nova                # 只用于 openai_compat
+TTS_VOICE_MALE=onyx
 
 # 服务
 HOST=127.0.0.1
@@ -917,10 +910,12 @@ edge-tts 是微软非官方免费接口，到达速率随限流波动（实测 1
 - **实现**：`providers/tts_sherpa.py`。生成走 CPU 多线程（`asyncio.to_thread` 不阻塞事件循环），输出与 edge 相同的 PCM16 块，会话流水线 / 前端播放零改动。数字、日期、电话号码用 rule FST 规范化（如「十点半」「13800xxxxxxx」）。
 - **实测**（i5-14600KF，2 线程）：生成速度 **2.8–2.9 倍实时**，整轮 4 句 8.8s 语音 4.1s 全部送达（对照 4.19 表）；完全离线，无限流、无网络抖动。
 - **限制**：不支持音调调整（pitch 忽略），音量以增益近似；音色自然度略逊于 edge-tts 的微软神经网络音色；语速映射为 0.5–2.0 倍。
-- **切换**：`.env` 中 `TTS_PROVIDER=sherpa`（当前已启用）；`TTS_DEFAULT_VOICE=2`（女声·小晓）。音色下拉框自动变为本地音色列表，试听接口输出 WAV。
+- **切换**：`.env` 中 `TTS_PROVIDER=sherpa`（当前已启用），中文改用本地声音，其他语言仍走 edge-tts（原因见 4.23）。
 - **回退**：改回 `TTS_PROVIDER=edge` 即可，两套配置随时切换。
 
 ### 4.21 多语言角色与界面改版（已实现）
+
+> 角色与语言、音色绑定的部分已被 4.23 取代。
 
 - **语言表**：`app/core/languages.py` 统一存放语言名称、edge-tts 默认音色、试听文本；前端对应 `web/js/languages.js`。新增语言改这两处。
 - **语音合成按语言选择**：`registry.tts(language)`。Kokoro 只有中英词典，西语、法语、日语、韩语会自动改用 edge-tts，中英文仍走本地。
@@ -942,6 +937,39 @@ edge-tts 是微软非官方免费接口，到达速率随限流波动（实测 1
   - 中文录音走单独的识别接口，不进对话记录，AI 不会接话。
   - 自动聆听时，查询和朗读期间不上传麦克风声音，说到一半的话作废，避免 AI 误以为轮到自己。
 - **停顿时长可调**：自动聆听时停顿多久算说完，中文默认 0.45 秒，外语默认 1 秒（边想边说容易被抢话）。设置里可调 0.3–2.5 秒，按语言分别记住，拖动后立即生效。代价是自动聆听时外语回复晚约 0.55 秒；按住说话不受影响。
+
+### 4.23 每种语言两个声音，风格与声音分开（已实现）
+
+原来一个角色绑定一种语言和一个音色，想换语言就得重建角色；音色列表又太长（本地 103 个，edge-tts 英语、西语各 40 多个），多数没有区别。现在首页先选语言和声音，再点一个风格开聊。
+
+**声音**（`app/core/voices.py`，换声音改这里）
+
+| 语言 | 女声 | 男声 |
+| --- | --- | --- |
+| 中文 | 晓晓（本地 56 号） | 云希（本地 88 号） |
+| 英语 | Ava | Andrew |
+| 西班牙语 | Elvira | Álvaro |
+| 法语 | Yvette | Yves |
+| 意大利语 | Isabella | Diego |
+| 日语 | Nanami | Keita |
+| 韩语 | SunHi | InJoon |
+
+- **挑选依据**：先排除新闻、体育解说类，再用自动评分模型 UTMOS 比较候选。这个模型主要用英语训练，分差也小，只作参考，最终以实际试听为准。
+- **本地模型只念中文**：Kokoro 念英语时会跳过词典里没有的词，133 个日常词漏了 25 个（movies、that's、weekends 等）。`TTS_PROVIDER=sherpa` 时，除中文外都改用 edge-tts，因此外语聊天需要联网。
+- **旧列表的性别标注有误**：本地 4–7 号标为男声，实测音高 235–247Hz，是女声；58 号起才基本是男声。
+
+**风格**
+
+- 只有一段提示词。系统提示词要求只说所选语言，所以中文写的风格可以直接用于意大利语；自称的用词与女声、男声一致。
+- **开场白现场生成**：风格不再对应某种语言，固定的开场白用不了，改由模型按风格先开口。5 秒内没有内容就用该语言备好的一句，不让用户干等。代价是开场比原来多等一次模型的首字时间。
+- 语言和声音记在会话上，续聊、查说法、小结都沿用当时的选择。
+
+**老数据库升级**（`app/store/migrate.py`，首次启动时自动执行）
+
+- 先备份为同目录下的 `voicechat.v2.db`，再在一个事务里升级。
+- 用户改过或自建的角色保留，原来的设定、风格、习惯、禁止事项、开场白合并成一段提示词。
+- 没改过的内置角色换成新版；英、西、法三个口语陪练合成一个，聊天记录跟着转过去。
+- 旧会话按原来角色的语言和音色性别补上记录；角色早已删除的查不到语言，只能回看。
 
 ---
 

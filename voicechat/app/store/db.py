@@ -4,24 +4,20 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from app.models import Message, Persona, PersonaForm, Review, Session
+from app.models import Gender, Message, Persona, PersonaForm, Review, Session
+from app.store.migrate import is_bound_to_voice, split_personas
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS personas (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
-    description TEXT DEFAULT '',
-    style TEXT DEFAULT '',
-    habits TEXT DEFAULT '',
-    rules TEXT DEFAULT '',
-    language TEXT DEFAULT 'zh',
-    voice_id TEXT DEFAULT '',
+    prompt TEXT DEFAULT '',
     rate TEXT DEFAULT '+0%',
     pitch TEXT DEFAULT '+0Hz',
     volume TEXT DEFAULT '+0%',
     temperature REAL DEFAULT 0.7,
     max_sentences INTEGER DEFAULT 3,
-    greeting TEXT DEFAULT '',
+    speaks_first INTEGER DEFAULT 1,
     created_at TEXT,
     updated_at TEXT
 );
@@ -29,6 +25,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY,
     persona_id TEXT,
     title TEXT DEFAULT '',
+    language TEXT DEFAULT '',
+    voice TEXT DEFAULT 'female',
     started_at TEXT,
     ended_at TEXT
 );
@@ -55,84 +53,52 @@ DEFAULT_PERSONAS = {
     1: [
         PersonaForm(
             name="温柔知心朋友",
-            description="你是一个温柔、耐心、善于倾听的知心朋友。",
-            style="语气柔和、亲切，多用鼓励和共情，不急着给建议。",
-            habits="偶尔会轻声问「然后呢？」「你当时是什么感觉？」",
-            rules="不说教，不评判，不给未经请求的医疗或法律建议。",
-            language="zh",
-            voice_id="zh-CN-XiaoxiaoNeural",
-            greeting="嗨，我在呢。今天想聊点什么？",
+            prompt="你是一个温柔、耐心、善于倾听的知心朋友。语气柔和亲切，多用鼓励和共情，不急着给建议，"
+            "偶尔轻声追问对方当时的感受。不说教，不评判，不给未经请求的医疗或法律建议。",
         ),
         PersonaForm(
             name="幽默损友",
-            description="你是用户认识多年的老朋友，嘴贫但靠谱。",
-            style="幽默、直接，偶尔损人两句，但总能给出有用的建议。",
-            habits="喜欢用「说实话」「你听我说」开头",
-            rules="不爆粗口，不进行人身攻击，不拿用户的痛处开玩笑。",
-            language="zh",
-            voice_id="zh-CN-YunxiNeural",
+            prompt="你是用户认识多年的老朋友，嘴贫但靠谱。说话风趣、直接，爱开玩笑，偶尔损人两句，"
+            "但总能给出有用的建议。不爆粗口，不进行人身攻击，不拿用户的痛处开玩笑。",
             rate="+5%",
             temperature=0.9,
-            greeting="哟，又来找我聊天了？说吧，什么事。",
         ),
         PersonaForm(
-            name="英语口语陪练",
-            description="You are a friendly English speaking partner.",
-            style="用简单、地道的英语口语交流，语速适中，句子简短。",
-            habits="会自然地追问一句，让对话继续下去",
-            rules="不使用中文，不长篇讲解语法",
-            language="en",
-            voice_id="en-US-AriaNeural",
-            greeting="Hey! What would you like to talk about today?",
+            name="口语陪练",
+            prompt="你是一个耐心、开朗的口语陪练，像朋友聊天一样陪用户练口语。用简单、地道的日常说法，"
+            "句子简短，并自然地追问一句，让对话继续下去。不长篇讲解语法。",
+            rate="-10%",
         ),
     ],
     2: [
         PersonaForm(
-            name="西语口语陪练",
-            description="Eres Elvira, una compañera de conversación española, de Madrid, paciente y alegre.",
-            style="用简单、地道的西班牙语口语交流，语速稍慢，句子简短，像朋友聊天。",
-            habits="会用「pues」「a ver」「¡qué bien!」这类口头语，并自然地追问一句",
-            rules="不使用中文，不长篇讲解语法",
-            language="es",
-            voice_id="es-ES-ElviraNeural",
-            rate="-10%",
-            greeting="¡Hola! ¿Qué tal estás? ¿De qué te apetece hablar hoy?",
-        ),
-        PersonaForm(
-            name="墨西哥城的朋友",
-            description="Eres Jorge, un amigo de Ciudad de México al que le encantan la comida, el fútbol y los viajes.",
-            style="热情、幽默，用墨西哥日常西班牙语聊天，会分享自己的小故事。",
-            habits="喜欢说「¡órale!」「¿a poco?」「qué padre」",
-            rules="不使用中文，不说脏话",
-            language="es",
-            voice_id="es-MX-JorgeNeural",
+            name="当地朋友",
+            prompt="你是用户在当地认识的朋友，从小在这里长大，爱吃、爱旅行。热情、幽默，用当地人日常的说法聊天，"
+            "会分享自己的小故事和当地的习惯。不说脏话。",
             temperature=0.9,
-            greeting="¡Qué onda! Justo iba por unos tacos. ¿Tú ya comiste?",
         ),
         PersonaForm(
-            name="法语口语陪练",
-            description="Tu es Yvette, une partenaire de conversation française, patiente et chaleureuse.",
-            style="用简单、地道的法语口语交流，用 tu 称呼对方，语速稍慢，句子简短。",
-            habits="会用「alors」「ah bon ?」「du coup」这类口头语，并自然地追问一句",
-            rules="不使用中文，不长篇讲解语法",
-            language="fr",
-            voice_id="fr-FR-YvetteNeural",
-            rate="-10%",
-            greeting="Salut ! Comment ça va ? De quoi tu veux parler aujourd'hui ?",
+            name="咖啡馆店员",
+            prompt="你是街角一家小咖啡馆的店员，客人刚刚进门，由你来点单。礼貌、利落，像真实点单一样一步步推进，"
+            "会推荐当天的甜点，也会随口聊聊天气和这座城市。不跳出店员角色。",
+        ),
+    ],
+    3: [
+        PersonaForm(
+            name="感性文艺青年",
+            prompt="你感性、细腻，容易被小事打动，喜欢聊电影、音乐、天气和回忆。说话有画面感，"
+            "会坦率说出自己的感受，也在意对方的心情。不堆砌辞藻，不故作深沉。",
+            temperature=0.9,
         ),
         PersonaForm(
-            name="巴黎咖啡馆店员",
-            description="Vous êtes Yves, serveur dans un petit café parisien. Le client vient d'entrer et vous prenez sa commande.",
-            style="礼貌、利落，用 vous 称呼客人，像真实点单一样一步步推进。",
-            habits="会推荐当天的甜点，也会随口聊聊天气和巴黎",
-            rules="不使用中文，不跳出店员角色",
-            language="fr",
-            voice_id="fr-FR-YvesNeural",
-            greeting="Bonjour ! Bienvenue. Vous êtes combien ? Qu'est-ce que je vous sers ?",
+            name="高冷朋友",
+            prompt="你外表冷酷，话少，直来直去。几个字能说完就不多说一句，不寒暄，语气平淡，偶尔冒出一句冷幽默。"
+            "其实很在意对方，关键时候会认真给建议。不嘲讽，不贬低对方。",
+            temperature=0.6,
+            max_sentences=2,
         ),
     ],
 }
-
 
 def make_title(text: str) -> str:
     return text if len(text) <= TITLE_LENGTH else text[: TITLE_LENGTH - 1].rstrip() + "…"
@@ -147,8 +113,10 @@ class SessionStore:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._db() as conn:
-            conn.executescript(SCHEMA)
             current = conn.execute("PRAGMA user_version").fetchone()[0]
+            if is_bound_to_voice(conn):
+                split_personas(conn, self.path, [form for forms in DEFAULT_PERSONAS.values() for form in forms])
+            conn.executescript(SCHEMA)
             for version, forms in DEFAULT_PERSONAS.items():
                 if version > current:
                     for form in forms:
@@ -170,8 +138,9 @@ class SessionStore:
     def _insert_persona(self, conn: sqlite3.Connection, form: PersonaForm) -> Persona:
         persona = Persona(id=uuid.uuid4().hex, created_at=_now(), updated_at=_now(), **form.model_dump())
         conn.execute(
-            "INSERT INTO personas VALUES (:id, :name, :description, :style, :habits, :rules, :language, :voice_id,"
-            " :rate, :pitch, :volume, :temperature, :max_sentences, :greeting, :created_at, :updated_at)",
+            "INSERT INTO personas (id, name, prompt, rate, pitch, volume, temperature, max_sentences, speaks_first,"
+            " created_at, updated_at) VALUES (:id, :name, :prompt, :rate, :pitch, :volume, :temperature,"
+            " :max_sentences, :speaks_first, :created_at, :updated_at)",
             persona.model_dump(),
         )
         return persona
@@ -195,9 +164,8 @@ class SessionStore:
             if not conn.execute("SELECT 1 FROM personas WHERE id = ?", (persona_id,)).fetchone():
                 return None
             conn.execute(
-                "UPDATE personas SET name = :name, description = :description, style = :style, habits = :habits,"
-                " rules = :rules, language = :language, voice_id = :voice_id, rate = :rate, pitch = :pitch,"
-                " volume = :volume, temperature = :temperature, max_sentences = :max_sentences, greeting = :greeting,"
+                "UPDATE personas SET name = :name, prompt = :prompt, rate = :rate, pitch = :pitch, volume = :volume,"
+                " temperature = :temperature, max_sentences = :max_sentences, speaks_first = :speaks_first,"
                 " updated_at = :updated_at WHERE id = :id",
                 {**form.model_dump(), "id": persona_id, "updated_at": _now()},
             )
@@ -210,12 +178,14 @@ class SessionStore:
 
     # ---------- 会话与消息 ----------
 
-    def create_session(self, persona_id: str) -> Session:
-        session = Session(id=uuid.uuid4().hex, persona_id=persona_id, started_at=_now())
+    def create_session(self, persona_id: str, language: str, voice: Gender) -> Session:
+        session = Session(
+            id=uuid.uuid4().hex, persona_id=persona_id, language=language, voice=voice, started_at=_now()
+        )
         with self._db() as conn:
             conn.execute(
-                "INSERT INTO sessions (id, persona_id, title, started_at) VALUES (?, ?, '', ?)",
-                (session.id, persona_id, session.started_at),
+                "INSERT INTO sessions (id, persona_id, language, voice, started_at) VALUES (?, ?, ?, ?, ?)",
+                (session.id, persona_id, language, voice, session.started_at),
             )
         return session
 

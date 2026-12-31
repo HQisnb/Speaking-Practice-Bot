@@ -1,5 +1,5 @@
-import { api } from './api.js?v=20270101';
-import { languageOf } from './languages.js?v=20270101';
+import { api } from './api.js?v=20270102';
+import { languageOf } from './languages.js?v=20270102';
 
 /**
  * 「这句怎么说」：卡壳时用中文说或打字，换回一句对话语言。

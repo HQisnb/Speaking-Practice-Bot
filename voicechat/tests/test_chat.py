@@ -5,9 +5,9 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
+from app.core.languages import LANGUAGES
 from app.core.vad import FRAME_BYTES
 from app.main import create_app
-from app.models import Voice
 
 
 class FakeSTT:
@@ -63,9 +63,6 @@ class FakeTTS:
     def __init__(self):
         self.spoken: list[str] = []
 
-    async def list_voices(self, language: str | None = None) -> list[Voice]:
-        return [Voice(id="fake-voice", name="fake", gender="Female", locale="zh-CN")]
-
     async def synthesize(self, text, voice_id, rate="+0%", pitch="+0Hz", volume="+0%"):
         self.spoken.append(text)
         yield b"AUDIO:" + text.encode()
@@ -84,8 +81,9 @@ class FakeRegistry:
     def llm(self):
         return self._llm
 
-    def tts(self, language=None):
-        return self._tts
+    def tts(self, language, gender):
+        self.spoken_as = (language, gender)
+        return self._tts, "fake-voice"
 
     def denoise(self):
         return self._denoiser
@@ -115,7 +113,7 @@ def collect(ws):
 
 
 def new_persona(client) -> dict:
-    return client.post("/api/personas", json={"name": "测试风格", "greeting": ""}).json()
+    return client.post("/api/personas", json={"name": "测试风格", "prompt": "设定内容", "speaks_first": False}).json()
 
 
 def test_text_turn_streams_sentences_and_saves_history(client):
@@ -130,11 +128,11 @@ def test_text_turn_streams_sentences_and_saves_history(client):
     assert [e["text"] for e in events if e["type"] == "reply_delta"] == ["你好呀。", "很高兴", "见到你。"]
     assert next(e for e in events if e["type"] == "reply_done")["text"] == "你好呀。很高兴见到你。"
     # 每句完整的话立刻送去合成
-    assert registry.tts().spoken == ["你好呀。", "很高兴见到你。"]
+    assert registry._tts.spoken == ["你好呀。", "很高兴见到你。"]
     assert audio == ["AUDIO:你好呀。".encode(), "AUDIO:很高兴见到你。".encode()]
     # 系统提示词带着风格设定
     assert registry.llm().messages[0]["role"] == "system"
-    assert "测试风格" not in registry.llm().messages[0]["content"]
+    assert "设定内容" in registry.llm().messages[0]["content"]
 
     messages = client.get(f"/api/sessions/{session_id}/messages").json()
     assert [(m["role"], m["content"]) for m in messages] == [
@@ -203,16 +201,54 @@ def test_auto_mode_detects_end_of_speech(client):
     assert next(e for e in events if e["type"] == "transcript")["text"] == "你好"
 
 
-def test_greeting_is_spoken_on_new_session(client):
+def test_ai_opens_new_session_in_chosen_language_and_voice(client):
     client, registry = client
-    persona = client.post("/api/personas", json={"name": "有开场白", "greeting": "嗨！"}).json()
+    registry._llm = FakeLLM(["Ciao! ", "Come va?"])
+    persona = client.post("/api/personas", json={"name": "冷酷", "prompt": "你很冷酷"}).json()
     with client.websocket_connect("/ws/chat") as ws:
-        ws.send_json({"type": "start", "persona_id": persona["id"]})
-        ws.receive_json()
+        ws.send_json({"type": "start", "persona_id": persona["id"], "language": "it", "voice": "male"})
+        session_id = ws.receive_json()["session_id"]
         events, audio = collect(ws)
+        assert next(e for e in events if e["type"] == "reply_done")["text"] == "Ciao! Come va?"
+        assert audio == ["AUDIO:Ciao!".encode(), "AUDIO:Come va?".encode()]
+        assert registry.spoken_as == ("it", "male")
+        system, cue = registry.llm().messages
+        assert "你很冷酷" in system["content"] and "意大利语" in system["content"] and "男声" in system["content"]
+        assert cue["role"] == "user"
+        # 开场的提示不进聊天记录
+        messages = client.get(f"/api/sessions/{session_id}/messages").json()
+        assert [(m["role"], m["content"]) for m in messages] == [("assistant", "Ciao! Come va?")]
+        ws.send_json({"type": "text", "text": "Bene!"})
+        collect(ws)
 
-    assert next(e for e in events if e["type"] == "reply_done")["text"] == "嗨！"
-    assert audio == ["AUDIO:嗨！".encode()]
+    # 续聊沿用当时的语言和声音，不看这次传了什么
+    with client.websocket_connect("/ws/chat") as ws:
+        start = {"type": "start", "persona_id": persona["id"], "session_id": session_id}
+        ws.send_json({**start, "language": "en", "voice": "female"})
+        assert ws.receive_json()["session_id"] == session_id
+    assert registry.spoken_as == ("it", "male")
+    session = client.get("/api/sessions").json()[0]
+    assert (session["language"], session["voice"]) == ("it", "male")
+
+
+@pytest.mark.parametrize("deltas", [[], None])
+def test_default_greeting_when_model_cannot_open(client, monkeypatch, deltas):
+    client, registry = client
+    monkeypatch.setattr("app.core.session.OPENING_TIMEOUT", 0.05)
+
+    class StuckLLM:
+        async def stream(self, messages, temperature=0.7):
+            await asyncio.sleep(5)
+            yield "太晚了"
+
+    registry._llm = StuckLLM() if deltas is None else FakeLLM(deltas)
+    persona = client.post("/api/personas", json={"name": "A"}).json()
+    with client.websocket_connect("/ws/chat") as ws:
+        ws.send_json({"type": "start", "persona_id": persona["id"], "language": "fr"})
+        ws.receive_json()
+        events, _ = collect(ws)
+    assert next(e for e in events if e["type"] == "reply_done")["text"] == LANGUAGES["fr"].greeting
+    assert not any(e["type"] == "error" for e in events)
 
 
 def test_denoise_scales_audio_and_preserves_length(client):
@@ -324,9 +360,9 @@ def test_sessions_list_after_persona_deleted(client):
 
 def test_persona_crud(client):
     client, _ = client
-    created = client.post("/api/personas", json={"name": "A", "style": "s"}).json()
+    created = client.post("/api/personas", json={"name": "A", "prompt": "s"}).json()
     updated = client.put(f"/api/personas/{created['id']}", json={"name": "B"}).json()
-    assert updated["name"] == "B" and updated["style"] == ""
+    assert updated["name"] == "B" and updated["prompt"] == ""
     assert client.delete(f"/api/personas/{created['id']}").status_code == 204
     assert created["id"] not in [p["id"] for p in client.get("/api/personas").json()]
     assert client.put(f"/api/personas/{created['id']}", json={"name": "C"}).status_code == 404
@@ -363,7 +399,7 @@ def is_state(state):
 
 
 def start_auto(client, ws, **persona):
-    persona = client.post("/api/personas", json={"name": "测试", "greeting": "", **persona}).json()
+    persona = client.post("/api/personas", json={"name": "测试", "speaks_first": False, **persona}).json()
     ws.send_json({"type": "start", "persona_id": persona["id"], "mode": "auto"})
     return ws.receive_json()["session_id"]
 
@@ -436,18 +472,18 @@ def test_greeting_can_be_interrupted(client):
     client, registry = client
     registry._tts = SlowTTS()
     with client.websocket_connect("/ws/chat") as ws:
-        session_id = start_auto(client, ws, greeting="嗨！")
+        session_id = start_auto(client, ws, speaks_first=True)
         wait_for(ws, is_state("speaking"))
         ws.send_json({"type": "listen"})
         assert wait_for(ws, lambda e: e["type"] == "audio_end")["interrupted"] is True
         wait_for(ws, is_state("listening"))
         messages = client.get(f"/api/sessions/{session_id}/messages").json()
-    assert [m["content"] for m in messages] == ["嗨！"]
+    assert [m["content"] for m in messages] == ["你好呀。"]  # 只留下念出来的那句
 
 
 def test_session_without_user_message_is_removed(client):
     client, _ = client
     with client.websocket_connect("/ws/chat") as ws:
-        start_auto(client, ws, greeting="嗨！")
+        start_auto(client, ws, speaks_first=True)
         collect(ws)
     assert client.get("/api/sessions").json() == []

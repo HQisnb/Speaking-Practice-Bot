@@ -41,9 +41,9 @@ class BrokenLLM:
 
 
 def start_session(client, *texts: str, language: str = "en") -> str:
-    form = {"name": "陪练", "description": "a barista", "language": language}
+    form = {"name": "陪练", "prompt": "a barista"}
     persona = client.post("/api/personas", json=form).json()
-    session = client.app.state.store.create_session(persona["id"])
+    session = client.app.state.store.create_session(persona["id"], language, "female")
     for text in texts:
         client.app.state.store.add_message(session.id, "user", text)
         client.app.state.store.add_message(session.id, "assistant", "Nice! What else?")
@@ -98,7 +98,7 @@ def test_transcribe_uses_requested_language(client):
 
 def test_preview_speaks_given_text(client):
     client, _ = client
-    response = client.get("/api/voices/default/preview", params={"lang": "en", "text": "To go, please."})
+    response = client.get("/api/voices/en/female/preview", params={"text": "To go, please."})
     assert response.content == b"AUDIO:To go, please."
 
 
@@ -179,7 +179,7 @@ def test_silence_length_is_adjustable_and_clamped():
 def test_pause_setting_applies_to_auto_mode(client):
     client, registry = client
     registry._llm = FakeLLM(["Hi."])
-    persona = client.post("/api/personas", json={"name": "陪练", "language": "en"}).json()
+    persona = client.post("/api/personas", json={"name": "陪练", "speaks_first": False}).json()
     with client.websocket_connect("/ws/chat") as ws:
         ws.send_json({"type": "start", "persona_id": persona["id"], "mode": "auto", "pause_ms": 1000})
         ws.receive_json()
@@ -201,7 +201,7 @@ def test_pause_setting_applies_to_auto_mode(client):
 
 def test_looking_up_a_phrase_discards_half_sentence(client):
     client, registry = client
-    persona = client.post("/api/personas", json={"name": "陪练", "language": "en"}).json()
+    persona = client.post("/api/personas", json={"name": "陪练", "speaks_first": False}).json()
     with client.websocket_connect("/ws/chat") as ws:
         ws.send_json({"type": "start", "persona_id": persona["id"], "mode": "auto", "pause_ms": 1000})
         ws.receive_json()

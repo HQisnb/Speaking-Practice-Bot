@@ -1,12 +1,13 @@
-import { api } from './api.js?v=20270101';
-import { AudioCapture } from './audio-capture.js?v=20270101';
-import { AudioPlayer } from './audio-player.js?v=20270101';
-import { createHelper } from './helper.js?v=20270101';
-import { languageOf, writeHello } from './languages.js?v=20270101';
-import { createOrb } from './orb.js?v=20270101';
-import { createPersonaPanel } from './persona.js?v=20270101';
-import { createReviewPanel } from './review.js?v=20270101';
-import { ChatSocket } from './ws-client.js?v=20270101';
+import { api } from './api.js?v=20270102';
+import { AudioCapture } from './audio-capture.js?v=20270102';
+import { AudioPlayer } from './audio-player.js?v=20270102';
+import { createHelper } from './helper.js?v=20270102';
+import { languageOf, writeHello } from './languages.js?v=20270102';
+import { createOrb } from './orb.js?v=20270102';
+import { createPersonaPanel } from './persona.js?v=20270102';
+import { createReviewPanel } from './review.js?v=20270102';
+import { createVoicePicker, preview } from './voices.js?v=20270102';
+import { ChatSocket } from './ws-client.js?v=20270102';
 
 const STAGE_LABELS = { stt: '没能识别你的话', llm: '没能生成回复', tts: '没能念出这句话', start: '无法开始对话' };
 const BARGE_IN_LEVEL = 0.03;
@@ -19,7 +20,7 @@ const DENOISE_KEY = 'voicechat:denoise';
 const MODE_KEY = 'voicechat:mode';
 const CAPTIONS_KEY = 'voicechat:captions';
 const PAUSE_KEY = 'voicechat:pause'; // 后面接语言代码，每种语言分开记
-const NATIVE_LANGUAGE = 'zh'; // 和母语角色聊天不需要查说法、看小结
+const NATIVE_LANGUAGE = 'zh'; // 和母语聊天不需要查说法、看小结
 const REVIEW_MIN_TURNS = 2;
 
 const $ = (id) => document.getElementById(id);
@@ -53,10 +54,14 @@ const els = {
 const player = new AudioPlayer();
 const capture = new AudioCapture({ onFrame: sendFrame, onLevel });
 const drawOrb = createOrb(document.querySelector('#orb canvas'));
+const voicePicker = createVoicePicker($('home'));
 const personaPanel = createPersonaPanel({
-  onSelect: (persona) => enterChat(persona),
-  onSaved: (persona) => {
-    if (inChat()) startSession(persona, userSpoke ? sessionId : null); // 从对话里改的角色，立即生效
+  getSpeaker: voicePicker.current,
+  onSelect: (style) => enterChat({ ...style, ...voicePicker.current() }),
+  onSaved: (style) => {
+    if (!inChat()) return;
+    const { language, voice } = persona;
+    startSession({ ...style, language, voice }, userSpoke ? sessionId : null); // 从对话里改的风格，立即生效
   },
   onDeleted: () => {
     if (inChat()) history.back();
@@ -74,7 +79,7 @@ const reviewPanel = createReviewPanel({
   onClose: stopPhrase,
 });
 
-let persona = null;
+let persona = null; // 正在聊的风格，外加这次选的 language 和 voice
 let socket = null;
 let sessionId = null;
 let turns = 0; // 这次进来说了几句，够多才在离开后提示看小结
@@ -109,7 +114,7 @@ function inChat() {
 }
 
 function enterChat(target, resumeId = null, push = true) {
-  personaPanel.stopPreview();
+  preview.stop();
   player.unlock();
   els.reviewOffer.hidden = true;
   turns = 0;
@@ -173,8 +178,8 @@ async function startSession(target, resumeId = null) {
   els.chat.dataset.lang = els.settings.dataset.lang = persona.language;
   els.chat.classList.toggle('readonly', Boolean(persona.deleted));
   els.currentPersona.textContent = persona.name;
-  els.currentLanguage.textContent = persona.deleted ? '角色已删除，只能回看' : languageOf(persona.language).name;
-  writeHello(els.orbWord, persona);
+  els.currentLanguage.textContent = persona.deleted ? '风格已删除，只能回看' : voicePicker.describe(persona);
+  writeHello(els.orbWord, persona.language);
   els.btnHelp.hidden = !isForeign(persona);
   syncPause();
   connection = persona.deleted ? 'offline' : 'connecting';
@@ -208,8 +213,8 @@ function connect() {
   });
   socket = chat;
   chat.connect({
-    type: 'start', persona_id: persona.id, session_id: sessionId, mode: serverMode(), denoise: els.chkDenoise.checked,
-    pause_ms: els.rngPause.valueAsNumber,
+    type: 'start', persona_id: persona.id, language: persona.language, voice: persona.voice, session_id: sessionId,
+    mode: serverMode(), denoise: els.chkDenoise.checked, pause_ms: els.rngPause.valueAsNumber,
   });
 }
 
@@ -407,7 +412,7 @@ async function refreshSessions() {
     // 没有标题的是只有开场白的空会话，服务端随后会清掉
     sessions = (await api.listSessions()).filter((session) => session.title);
   } catch {
-    return; // 角色列表那边会提示连接问题
+    return; // 风格列表那边会提示连接问题
   }
   renderSessions();
 }
@@ -429,20 +434,18 @@ function renderSessions() {
     const time = new Date(session.started_at).toLocaleString('zh-CN', {
       month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit',
     });
-    sub.textContent = `${session.persona_name || '已删除的角色'}，${time}`;
+    const style = personaPanel.find(session.persona_id) ?? { name: '已删除的风格', deleted: true };
+    const target = { ...style, language: session.language, voice: session.voice };
+    sub.textContent = [style.name, languageOf(session.language).name, time].filter(Boolean).join('，');
     open.append(title, sub);
-    open.addEventListener('click', () => {
-      const found = personaPanel.find(session.persona_id);
-      enterChat(found ?? { name: session.persona_name || '已删除的角色', language: '', deleted: true }, session.id);
-    });
+    open.addEventListener('click', () => enterChat(target, session.id));
 
-    const target = personaPanel.find(session.persona_id);
     const review = document.createElement('button');
     review.type = 'button';
     review.className = 'text';
     review.textContent = '小结';
     review.setAttribute('aria-label', `查看小结：${session.title}`);
-    review.hidden = !target || !isForeign(target);
+    review.hidden = !isForeign(target);
     review.addEventListener('click', () => openReview(target, session.id));
 
     const remove = document.createElement('button');
@@ -709,10 +712,10 @@ els.textForm.addEventListener('submit', (event) => {
 // ---------- 这句怎么说与小结 ----------
 
 function isForeign(target) {
-  return !target.deleted && target.language !== NATIVE_LANGUAGE;
+  return Boolean(target.language) && target.language !== NATIVE_LANGUAGE;
 }
 
-/** 用角色的声音念一句示范。 */
+/** 用正在聊的声音念一句示范。 */
 async function sayPhrase(target, text) {
   bargeIn(); // 主动要听示范，AI 先停下
   const current = phraseRequest;
@@ -758,7 +761,7 @@ function openReview(target, id) {
 function offerReview() {
   els.reviewOffer.hidden = !isForeign(persona) || turns < REVIEW_MIN_TURNS;
   els.reviewOffer.dataset.lang = persona.language;
-  $('review-offer-text').textContent = `刚才和「${persona.name}」聊了 ${turns} 句，看看哪几句可以说得更自然。`;
+  $('review-offer-text').textContent = `刚才用${languageOf(persona.language).name}聊了 ${turns} 句，看看哪几句可以说得更自然。`;
   if (!els.reviewOffer.hidden) window.scrollTo(0, 0);
 }
 $('btn-review-offer').addEventListener('click', () => openReview(persona, sessionId));
@@ -791,7 +794,7 @@ $('btn-new-session').addEventListener('click', () => {
 });
 $('btn-edit-current').addEventListener('click', () => {
   els.settings.close();
-  personaPanel.openEditor(persona);
+  personaPanel.openEditor(persona, persona);
 });
 
 window.addEventListener('beforeunload', closeSession);
@@ -804,7 +807,7 @@ if ('serviceWorker' in navigator) {
 
 async function loadHome() {
   try {
-    await personaPanel.load();
+    await Promise.all([voicePicker.load(), personaPanel.load()]);
   } catch (error) {
     showHomeError(`没有连上服务器：${error.message}`, '重试', loadHome);
     return;

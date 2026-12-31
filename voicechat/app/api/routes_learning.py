@@ -3,9 +3,10 @@ import asyncio
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from app.api.deps import get_registry, get_store
+from app.core.languages import LANGUAGES
 from app.core.learning import ask_phrase, review_session
 from app.core.session import STT_TIMEOUT
-from app.models import Persona, Phrase, PhraseForm, Review, Transcript
+from app.models import Phrase, PhraseForm, Review, Session, Transcript
 from app.providers.registry import ProviderRegistry
 from app.store.db import SessionStore
 
@@ -14,14 +15,13 @@ router = APIRouter(prefix="/api", tags=["learning"])
 MAX_PCM_BYTES = 16000 * 2 * 60  # 查一句话最多录一分钟
 
 
-def _persona_of(session_id: str, store: SessionStore) -> Persona:
+def _session_of(session_id: str, store: SessionStore) -> Session:
     session = store.get_session(session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="会话不存在")
-    persona = store.get_persona(session.persona_id or "")
-    if persona is None:
-        raise HTTPException(status_code=404, detail="角色已删除")
-    return persona
+    if session.language not in LANGUAGES:
+        raise HTTPException(status_code=409, detail="不支持这段对话的语言")
+    return session
 
 
 def _upstream_error(error: Exception) -> HTTPException:
@@ -32,7 +32,7 @@ def _upstream_error(error: Exception) -> HTTPException:
 
 @router.post("/transcribe", response_model=Transcript)
 async def transcribe(request: Request, lang: str = "zh", registry: ProviderRegistry = Depends(get_registry)):
-    """识别一段 16kHz 单声道 PCM16，语言由调用方指定，不受角色语言限制。"""
+    """识别一段 16kHz 单声道 PCM16，语言由调用方指定，不受对话语言限制。"""
     pcm = bytearray()
     async for chunk in request.stream():
         pcm += chunk
@@ -55,9 +55,12 @@ async def phrase(
     store: SessionStore = Depends(get_store),
     registry: ProviderRegistry = Depends(get_registry),
 ):
-    persona = _persona_of(session_id, store)
+    session = _session_of(session_id, store)
+    persona = store.get_persona(session.persona_id or "")
+    if persona is None:
+        raise HTTPException(status_code=404, detail="风格已删除")
     try:
-        text = await ask_phrase(registry.llm(), persona, store.list_messages(session_id), form.text)
+        text = await ask_phrase(registry.llm(), persona, session.language, store.list_messages(session_id), form.text)
     except Exception as error:
         raise _upstream_error(error) from error
     return Phrase(text=text)
@@ -70,7 +73,7 @@ async def review(
     registry: ProviderRegistry = Depends(get_registry),
 ):
     """生成聊天小结；之后没有新消息就直接用上次的结果。"""
-    persona = _persona_of(session_id, store)
+    session = _session_of(session_id, store)
     history = store.list_messages(session_id)
     if not any(msg.role == "user" for msg in history):
         raise HTTPException(status_code=409, detail="这次还没有开口说过话")
@@ -78,7 +81,7 @@ async def review(
     if cached := store.get_review(session_id, last_id):
         return cached
     try:
-        result = await review_session(registry.llm(), persona, history)
+        result = await review_session(registry.llm(), session.language, history)
     except Exception as error:
         raise _upstream_error(error) from error
     store.save_review(session_id, last_id, result)

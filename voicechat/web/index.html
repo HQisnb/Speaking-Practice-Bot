@@ -13,7 +13,7 @@
   <link rel="manifest" href="/manifest.json">
   <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
   <link rel="icon" href="/static/icons/icon-192.png" type="image/png">
-  <link rel="stylesheet" href="/static/css/style.css?v=20270101">
+  <link rel="stylesheet" href="/static/css/style.css?v=20270102">
 </head>
 <body>
   <main id="home">
@@ -22,8 +22,10 @@
       <p id="review-offer-text"></p>
       <button id="btn-review-offer" class="primary" type="button">看小结</button>
     </div>
-    <div id="language-filter" class="chips" role="group" aria-label="按语言筛选"></div>
     <p id="home-error" class="notice" role="alert" hidden></p>
+    <div id="language-list" class="chips" role="group" aria-label="对话语言"></div>
+    <ul id="voice-list" aria-label="声音"></ul>
+    <h2>选个风格，直接开聊</h2>
     <ul id="persona-list" class="cards"></ul>
 
     <section id="recent" hidden>
@@ -99,7 +101,7 @@
       <small>自动聆听时用。总被抢话就调长一点，每种语言分开记。</small>
     </label>
     <button id="btn-new-session" class="quiet" type="button">和 TA 重新开始聊</button>
-    <button id="btn-edit-current" class="quiet" type="button">编辑这个角色</button>
+    <button id="btn-edit-current" class="quiet" type="button">编辑这个风格</button>
     <form method="dialog"><button class="primary">完成</button></form>
   </dialog>
 
@@ -114,34 +116,30 @@
 
   <dialog id="persona-editor" class="drawer" aria-labelledby="editor-title">
     <form id="persona-form">
-      <h2 id="editor-title" tabindex="-1" autofocus>编辑角色</h2>
-      <label>名称<input name="name" required maxlength="50"></label>
-      <label>对话语言<select name="language"></select></label>
-      <label>音色
-        <span class="row">
-          <select name="voice_id"></select>
-          <button type="button" id="btn-preview" class="quiet">试听</button>
-        </span>
+      <h2 id="editor-title" tabindex="-1" autofocus>编辑风格</h2>
+      <label>名字<input name="name" required maxlength="50" placeholder="比如：毒舌影评人"></label>
+      <label>提示词<textarea name="prompt" rows="9" maxlength="2000" placeholder="比如：你是个毒舌但懂行的影评人，说话风趣，爱用夸张的比喻。先吐槽，再认真给出看法，最后反问我一句。"></textarea>
+        <small>写清 TA 是什么样的人、怎么说话。用中文写就行，聊天时 TA 只说你选的语言。</small>
       </label>
-      <label><span class="range-label">语速<output id="out-rate"></output></span>
-        <input type="range" name="rate" min="-50" max="50" step="5">
-      </label>
-      <label>角色设定<textarea name="description" rows="3" placeholder="TA 是谁，和你是什么关系"></textarea></label>
-      <label>说话风格<textarea name="style" rows="3" placeholder="比如：语速稍慢，句子简短，像朋友聊天"></textarea></label>
-      <label>开场白<input name="greeting" placeholder="用对话语言写，留空就等你先开口"></label>
 
       <details>
         <summary>更多设置</summary>
-        <label>口头习惯<input name="habits"></label>
-        <label>禁止事项<input name="rules"></label>
+        <label><span class="range-label">语速<output id="out-rate"></output></span>
+          <input type="range" name="rate" min="-50" max="50" step="5">
+        </label>
         <label><span class="range-label">音调<output id="out-pitch"></output></span>
           <input type="range" name="pitch" min="-50" max="50" step="5">
         </label>
+        <button type="button" id="btn-preview" class="quiet">试听</button>
         <label><span class="range-label">回答风格<output id="out-temperature"></output></span>
           <input type="range" name="temperature" min="0" max="1.5" step="0.1">
           <span class="range-ends"><span>稳重</span><span>活泼</span></span>
         </label>
         <label>每次最多几句<input type="number" name="max_sentences" min="1" max="10"></label>
+        <label class="switch">
+          <span>由 TA 先开口<small>关掉就等你先说</small></span>
+          <input type="checkbox" name="speaks_first">
+        </label>
       </details>
 
       <p id="editor-error" class="notice" role="alert" hidden></p>
@@ -153,6 +151,6 @@
     </form>
   </dialog>
 
-  <script type="module" src="/static/js/app.js?v=20270101"></script>
+  <script type="module" src="/static/js/app.js?v=20270102"></script>
 </body>
 </html>

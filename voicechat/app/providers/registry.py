@@ -1,9 +1,12 @@
 import logging
 import threading
 from pathlib import Path
+from typing import get_args
 
 from app.config import Settings
 from app.core.languages import LANGUAGES
+from app.core.voices import EDGE_VOICES, LOCAL_VOICES, VoicePick
+from app.models import Gender, Voice
 from app.providers.base import DenoiseProvider, LLMProvider, STTProvider, TTSProvider
 
 logger = logging.getLogger(__name__)
@@ -16,8 +19,7 @@ class ProviderRegistry:
         self._settings = settings
         self._stt: STTProvider | None = None
         self._llm: LLMProvider | None = None
-        self._tts: TTSProvider | None = None
-        self._edge: dict[str, TTSProvider] = {}
+        self._tts: dict[str, TTSProvider] = {}
         self._tts_lock = threading.Lock()  # 预热线程和首个连接可能同时来取
 
     def stt(self) -> STTProvider:
@@ -43,52 +45,60 @@ class ProviderRegistry:
             self._llm = OpenAICompatLLM(s.llm_base_url, s.llm_api_key, s.llm_model, s.llm_timeout, s.llm_thinking)
         return self._llm
 
-    def tts(self, language: str | None = None) -> TTSProvider:
-        """按语言取语音合成：本地模型念不了的语言（如西语、法语）自动改用 edge-tts。"""
-        with self._tts_lock:
-            if self._settings.tts_provider == "edge":
-                return self._edge_tts(language)
-            tts = self._configured_tts()
-            supported = getattr(tts, "languages", None)
-            if language and supported and language not in supported:
-                return self._edge_tts(language)
-            return tts
+    def tts(self, language: str, gender: Gender) -> tuple[TTSProvider, str]:
+        """取念这种语言的服务和音色编号。"""
+        provider, voice = self._pick_voice(language, gender)
+        return self._tts_provider(provider), voice.id
 
-    def _edge_tts(self, language: str | None) -> TTSProvider:
-        language = language or "zh"
-        if language not in self._edge:
+    def voices(self) -> list[Voice]:
+        """界面上可选的声音：每种语言一女一男。"""
+        return [
+            Voice(language=language, gender=gender, name=self._pick_voice(language, gender)[1].name)
+            for language in LANGUAGES
+            for gender in get_args(Gender)
+        ]
+
+    def _pick_voice(self, language: str, gender: Gender) -> tuple[str, VoicePick]:
+        s = self._settings
+        if s.tts_provider == "openai_compat":  # 这类音色不分语言
+            voice = s.tts_voice_female if gender == "female" else s.tts_voice_male
+            return s.tts_provider, VoicePick(voice, voice)
+        if s.tts_provider == "sherpa":
+            if language in LOCAL_VOICES:
+                return s.tts_provider, LOCAL_VOICES[language][gender]
+            return "edge", EDGE_VOICES[language][gender]  # 本地模型念不好的语言自动改用 edge-tts
+        return s.tts_provider, EDGE_VOICES[language][gender]
+
+    def _tts_provider(self, name: str) -> TTSProvider:
+        with self._tts_lock:
+            if name not in self._tts:
+                self._tts[name] = self._create_tts(name)
+            return self._tts[name]
+
+    def _create_tts(self, name: str) -> TTSProvider:
+        s = self._settings
+        if name == "edge":
             from app.providers.tts_edge import EdgeTTS
 
-            configured = self._settings.tts_default_voice
-            # 配置的默认音色只用于同语言的风格，避免用中文音色念外语
-            matches = configured.lower().startswith(f"{language}-")
-            self._edge[language] = EdgeTTS(configured if matches else LANGUAGES.get(language, LANGUAGES["en"]).voice)
-        return self._edge[language]
+            return EdgeTTS()
+        if name == "sherpa":
+            from app.providers.tts_sherpa import SherpaTTS
 
-    def _configured_tts(self) -> TTSProvider:
-        if self._tts is None:
-            s = self._settings
-            if s.tts_provider == "sherpa":
-                from app.providers.tts_sherpa import SherpaTTS
+            return SherpaTTS(
+                s.tts_sherpa_model_path,
+                s.tts_sherpa_voices_path,
+                s.tts_sherpa_tokens_path,
+                data_dir=s.tts_sherpa_data_dir_path,
+                dict_dir=s.tts_sherpa_dict_dir_path,
+                lexicon=s.tts_sherpa_lexicon_path,
+                rule_fsts=s.tts_sherpa_rule_fsts_paths,
+                num_threads=s.tts_sherpa_threads,
+            )
+        if name == "openai_compat":
+            from app.providers.tts_openai_compat import OpenAICompatTTS
 
-                self._tts = SherpaTTS(
-                    s.tts_sherpa_model_path,
-                    s.tts_sherpa_voices_path,
-                    s.tts_sherpa_tokens_path,
-                    data_dir=s.tts_sherpa_data_dir_path,
-                    dict_dir=s.tts_sherpa_dict_dir_path,
-                    lexicon=s.tts_sherpa_lexicon_path,
-                    rule_fsts=s.tts_sherpa_rule_fsts_paths,
-                    num_threads=s.tts_sherpa_threads,
-                    default_voice=s.tts_default_voice,
-                )
-            elif s.tts_provider == "openai_compat":
-                from app.providers.tts_openai_compat import OpenAICompatTTS
-
-                self._tts = OpenAICompatTTS(s.tts_base_url, s.tts_api_key, s.tts_model)
-            else:
-                raise ValueError(f"未知的 TTS Provider: {s.tts_provider}")
-        return self._tts
+            return OpenAICompatTTS(s.tts_base_url, s.tts_api_key, s.tts_model)
+        raise ValueError(f"未知的 TTS Provider: {name}")
 
     def denoise(self) -> DenoiseProvider | None:
         """降噪器带流式状态，每个 session 单独创建实例；未配置或模型不可用时返回 None。"""
@@ -112,7 +122,7 @@ class ProviderRegistry:
     def warmup(self) -> None:
         """启动后在后台预热语音识别和语音合成模型，失败不影响服务启动。"""
         try:
-            self.tts()
+            self._tts_provider(self._settings.tts_provider)
         except Exception:
             logger.warning("语音合成模型预热失败，将在首次使用时重试", exc_info=True)
         try:

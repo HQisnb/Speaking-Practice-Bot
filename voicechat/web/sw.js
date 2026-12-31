@@ -1,5 +1,5 @@
 /* PWA Service Worker：静态资源采用「网络优先，断网时用缓存」，保证更新后立即生效，接口与 WebSocket 不缓存。 */
-const CACHE = 'voicechat-v2';
+const CACHE = 'voicechat-v3';
 
 self.addEventListener('install', () => self.skipWaiting());
 

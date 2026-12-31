@@ -1,4 +1,5 @@
-import { api } from './api.js?v=20270101';
+import { api } from './api.js?v=20270102';
+import { languageOf } from './languages.js?v=20270102';
 
 function element(tag, className, text) {
   const el = document.createElement(tag);
@@ -62,7 +63,7 @@ export function createReviewPanel({ onSpeak, onClose }) {
       persona = target;
       sessionId = id;
       dialog.dataset.lang = persona.language;
-      $('review-title').textContent = `和「${persona.name}」的聊天小结`;
+      $('review-title').textContent = `「${persona.name}」${languageOf(persona.language).name}聊天小结`;
       dialog.showModal();
       load();
     },

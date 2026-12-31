@@ -15,14 +15,12 @@ export const api = {
   createPersona: (form) => request('/api/personas', { method: 'POST', body: JSON.stringify(form) }),
   updatePersona: (id, form) => request(`/api/personas/${id}`, { method: 'PUT', body: JSON.stringify(form) }),
   deletePersona: (id) => request(`/api/personas/${id}`, { method: 'DELETE' }),
-  listVoices: (lang) => request(`/api/voices${lang ? `?lang=${encodeURIComponent(lang)}` : ''}`),
+  listVoices: () => request('/api/voices'),
   /** text 留空时念该语言的试听文本。 */
-  previewUrl: ({ voice_id, language, rate, pitch }, text) =>
-    `/api/voices/${encodeURIComponent(voice_id || 'default')}/preview?${new URLSearchParams({
-      lang: language, rate, pitch, ...(text && { text }),
-    })}`,
-  async speak(voice, text) {
-    const response = await fetch(this.previewUrl(voice, text));
+  previewUrl: ({ language, voice, rate = '+0%', pitch = '+0Hz' }, text) =>
+    `/api/voices/${language}/${voice}/preview?${new URLSearchParams({ rate, pitch, ...(text && { text }) })}`,
+  async speak(speaker, text) {
+    const response = await fetch(this.previewUrl(speaker, text));
     if (!response.ok) throw new Error(`请求失败（${response.status}）`);
     return response.arrayBuffer();
   },

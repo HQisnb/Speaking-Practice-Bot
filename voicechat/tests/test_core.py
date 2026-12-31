@@ -96,20 +96,19 @@ def test_short_noise_is_discarded():
 
 
 def test_system_prompt_carries_persona():
-    persona = Persona(id="1", name="损友", description="老朋友", style="幽默", habits="说实话", rules="不骂人", language="en")
-    prompt = build_system_prompt(persona)
-    assert "老朋友" in prompt and "幽默" in prompt and "说实话" in prompt and "不骂人" in prompt
-    assert "英语" in prompt
+    persona = Persona(id="1", name="损友", prompt="你是一个冷酷的侦探，话很少。")
+    prompt = build_system_prompt(persona, "it", "male")
+    assert "你是一个冷酷的侦探，话很少。" in prompt
+    assert "只用意大利语说话" in prompt and "男声" in prompt
 
 
 def test_build_messages_keeps_recent_window():
-    persona = Persona(id="1", name="p")
     history = [
         Message(id=i, session_id="s", role="user" if i % 2 else "assistant", content=f"m{i}", created_at="")
         for i in range(10)
     ]
-    messages = build_messages(persona, history, window=4)
-    assert messages[0]["role"] == "system"
+    messages = build_messages("设定", history, window=4)
+    assert messages[0] == {"role": "system", "content": "设定"}
     assert [m["content"] for m in messages[1:]] == ["m6", "m7", "m8", "m9"]
 
 

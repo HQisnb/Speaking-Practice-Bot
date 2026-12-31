@@ -1,39 +1,27 @@
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
-
-class Persona(BaseModel):
-    id: str
-    name: str
-    description: str = ""
-    style: str = ""
-    habits: str = ""
-    rules: str = ""
-    language: str = "zh"
-    voice_id: str = ""
-    rate: str = "+0%"
-    pitch: str = "+0Hz"
-    volume: str = "+0%"
-    temperature: float = Field(default=0.7, ge=0.0, le=2.0)
-    max_sentences: int = Field(default=3, ge=1, le=10)
-    greeting: str = ""
-    created_at: str | None = None
-    updated_at: str | None = None
+Gender = Literal["female", "male"]
 
 
 class PersonaForm(BaseModel):
+    """聊天风格：只管怎么聊，和语言、声音无关，可以随意搭配。"""
+
     name: str = Field(min_length=1, max_length=50)
-    description: str = ""
-    style: str = ""
-    habits: str = ""
-    rules: str = ""
-    language: str = "zh"
-    voice_id: str = ""
+    prompt: str = ""
     rate: str = "+0%"
     pitch: str = "+0Hz"
     volume: str = "+0%"
     temperature: float = Field(default=0.7, ge=0.0, le=2.0)
     max_sentences: int = Field(default=3, ge=1, le=10)
-    greeting: str = ""
+    speaks_first: bool = True
+
+
+class Persona(PersonaForm):
+    id: str
+    created_at: str | None = None
+    updated_at: str | None = None
 
 
 class Message(BaseModel):
@@ -49,6 +37,8 @@ class Session(BaseModel):
     id: str
     persona_id: str | None = None
     persona_name: str = ""
+    language: str = ""
+    voice: Gender = "female"
     title: str = ""
     started_at: str
     ended_at: str | None = None
@@ -78,7 +68,6 @@ class Review(BaseModel):
 
 
 class Voice(BaseModel):
-    id: str
+    language: str
+    gender: Gender
     name: str
-    gender: str = ""
-    locale: str = ""

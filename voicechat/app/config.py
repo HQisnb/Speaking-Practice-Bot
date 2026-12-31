@@ -38,7 +38,6 @@ class Settings(BaseSettings):
 
     # 语音合成：edge | sherpa（本地离线）| openai_compat
     tts_provider: str = "edge"
-    tts_default_voice: str = "zh-CN-XiaoxiaoNeural"
 
     # sherpa 本地 TTS（Kokoro）模型文件
     tts_sherpa_model: str = "models/tts-kokoro/kokoro-multi-lang-v1_1/model.onnx"
@@ -61,6 +60,8 @@ class Settings(BaseSettings):
     tts_base_url: str = ""
     tts_api_key: str = ""
     tts_model: str = "tts-1"
+    tts_voice_female: str = "nova"
+    tts_voice_male: str = "onyx"
 
     history_window: int = 12
     db_path: Path = BASE_DIR / "data" / "voicechat.db"

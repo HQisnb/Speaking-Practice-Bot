@@ -1,19 +1,25 @@
 import asyncio
 import json
+import logging
 from collections import deque
 from contextlib import suppress
+from typing import AsyncIterator
 
 from fastapi import WebSocket, WebSocketDisconnect
 
-from app.core.prompts import build_messages, sanitize_for_tts
+from app.core.languages import LANGUAGES
+from app.core.prompts import OPENING_CUE, build_messages, build_system_prompt, sanitize_for_tts
 from app.core.splitter import SentenceSplitter, join_sentences
 from app.core.vad import FRAME_BYTES, SILENCE_MS, EndpointDetector
-from app.models import Persona
+from app.models import Gender, Persona
 from app.providers.base import DenoiseProvider, LLMProvider, STTProvider, TTSProvider
 from app.store.db import SessionStore
 
+logger = logging.getLogger(__name__)
+
 STT_TIMEOUT = 15
 FIRST_TOKEN_TIMEOUT = 20
+OPENING_TIMEOUT = 5  # 开场白等不了太久，超时就用备好的那句
 TTS_TIMEOUT = 15
 PREROLL_FRAMES = 15  # 保留最近 300ms，避免句首被切掉
 BARGE_IN_FRAMES = 10  # AI 回合里连续说够 200ms 才算打断，咳嗽、敲键盘不算
@@ -25,9 +31,10 @@ TTS_RETRY_DELAY = 0.8
 class _SynthJob:
     """一句话的后台合成任务：合成出的音频块先进队列，句子播完上一句后一次性取出发送。"""
 
-    def __init__(self, text: str, tts: TTSProvider, persona: Persona):
+    def __init__(self, text: str, tts: TTSProvider, voice_id: str, persona: Persona):
         self.text = sanitize_for_tts(text)
         self._tts = tts
+        self._voice_id = voice_id
         self._persona = persona
         self.error: Exception | None = None
         self.queue: asyncio.Queue = asyncio.Queue()
@@ -39,7 +46,7 @@ class _SynthJob:
         try:
             for attempt in range(TTS_ATTEMPTS):
                 try:
-                    async for chunk in self._tts.synthesize(self.text, p.voice_id, p.rate, p.pitch, p.volume):
+                    async for chunk in self._tts.synthesize(self.text, self._voice_id, p.rate, p.pitch, p.volume):
                         self._got_audio = True
                         await self.queue.put(chunk)
                     self.error = None  # 重试成功，清除上次失败记录
@@ -67,11 +74,14 @@ class ChatSession:
         ws: WebSocket,
         session_id: str,
         persona: Persona,
+        language: str,
+        gender: Gender,
         history: list,
         mode: str,
         stt: STTProvider,
         llm: LLMProvider,
         tts: TTSProvider,
+        voice_id: str,
         store: SessionStore,
         history_window: int,
         denoiser: DenoiseProvider | None = None,
@@ -81,11 +91,14 @@ class ChatSession:
         self._ws = ws
         self._session_id = session_id
         self._persona = persona
+        self._language = language
+        self._system_prompt = build_system_prompt(persona, language, gender)
         self._history = list(history)
         self._mode = mode
         self._stt = stt
         self._llm = llm
         self._tts = tts
+        self._voice_id = voice_id
         self._store = store
         self._window = history_window
         self._denoiser = denoiser
@@ -105,7 +118,7 @@ class ChatSession:
 
     async def run(self) -> None:
         await self._send({"type": "session", "session_id": self._session_id})
-        if not self._history and self._persona.greeting:
+        if not self._history and self._persona.speaks_first:
             self._turn = asyncio.create_task(self._greet())  # 放后台：开场白也能被打断
         try:
             while True:
@@ -243,7 +256,7 @@ class ChatSession:
                 await self._set_state("transcribing")
                 try:
                     text = await asyncio.wait_for(
-                        self._stt.transcribe(pcm, language=self._persona.language), STT_TIMEOUT
+                        self._stt.transcribe(pcm, language=self._language), STT_TIMEOUT
                     )
                 except Exception as error:
                     await self._send_error("stt", error)
@@ -255,13 +268,38 @@ class ChatSession:
                 self._last_user_text = text
                 self._history.append(self._store.add_message(self._session_id, "user", text))
             await self._set_state("thinking")
-            if (reply := await self._stream_reply()) is not None:
+            messages = build_messages(self._system_prompt, self._history, self._window)
+            if (reply := await self._stream_reply(self._think(messages))) is not None:
                 self._save_assistant(reply)
         finally:
             if not self._interrupted and not self._closed:
                 await self._set_state("idle")
 
-    async def _stream_reply(self) -> str | None:
+    async def _think(self, messages: list[dict], timeout: float = FIRST_TOKEN_TIMEOUT) -> AsyncIterator[str]:
+        tokens = self._llm.stream(messages, temperature=self._persona.temperature).__aiter__()
+        try:
+            yield await asyncio.wait_for(tokens.__anext__(), timeout)
+        except StopAsyncIteration:
+            raise ValueError("模型没有给出内容") from None
+        async for delta in tokens:
+            yield delta
+
+    async def _opening(self) -> AsyncIterator[str]:
+        """按风格现想一句开场白；模型没能及时想出来就用备好的那句，不让用户干等。"""
+        messages = build_messages(self._system_prompt, [], self._window)
+        messages.append({"role": "user", "content": OPENING_CUE})
+        started = False
+        try:
+            async for delta in self._think(messages, OPENING_TIMEOUT):
+                started = True
+                yield delta
+        except Exception:
+            if started:
+                raise
+            logger.warning("没能生成开场白，改用默认的", exc_info=True)
+            yield LANGUAGES[self._language].greeting
+
+    async def _stream_reply(self, tokens: AsyncIterator[str]) -> str | None:
         splitter = SentenceSplitter()
         full = ""
         spoken: list[str] = []
@@ -269,18 +307,11 @@ class ChatSession:
         queue: asyncio.Queue = asyncio.Queue()
         worker = asyncio.create_task(self._speak_worker(queue, jobs, spoken))
         try:
-            messages = build_messages(self._persona, self._history, self._window)
-            tokens = self._llm.stream(messages, temperature=self._persona.temperature).__aiter__()
-            delta = await asyncio.wait_for(tokens.__anext__(), FIRST_TOKEN_TIMEOUT)
-            while True:
+            async for delta in tokens:
                 full += delta
                 await self._send({"type": "reply_delta", "text": delta})
                 for sentence in splitter.push(delta):
                     queue.put_nowait(sentence)
-                try:
-                    delta = await tokens.__anext__()
-                except StopAsyncIteration:
-                    break
             if tail := splitter.flush():
                 queue.put_nowait(tail)
             queue.put_nowait(None)  # 结束哨兵：worker 播完剩下的句子后退出
@@ -293,7 +324,7 @@ class ChatSession:
                 self._save_assistant(join_sentences(spoken), interrupted=True)
             raise
         except Exception as error:
-            await self._send_error("llm", error, retryable=True)
+            await self._send_error("llm", error, retryable=self._last_user_text is not None)
             return None
         finally:
             # 打断或出错时，停掉还没播完的合成任务
@@ -318,7 +349,7 @@ class ChatSession:
                 if item is None:
                     ended = True
                     break
-                job = _SynthJob(item, self._tts, self._persona)
+                job = _SynthJob(item, self._tts, self._voice_id, self._persona)
                 jobs.append(job)
                 running.append(job)
             if not running:
@@ -328,7 +359,7 @@ class ChatSession:
                 if item is None:
                     ended = True
                 else:
-                    job = _SynthJob(item, self._tts, self._persona)
+                    job = _SynthJob(item, self._tts, self._voice_id, self._persona)
                     jobs.append(job)
                     running.append(job)
                 continue
@@ -365,16 +396,10 @@ class ChatSession:
         finally:
             await self._send({"type": "audio_end", "interrupted": self._interrupted})
 
-    async def _speak(self, text: str) -> None:
-        """播一句话（开场白用）：立刻开始合成并流式发送。"""
-        job = _SynthJob(text, self._tts, self._persona)
-        await self._speak_job(job, [])
-
     async def _greet(self) -> None:
-        greeting = self._persona.greeting
-        await self._send({"type": "reply_done", "text": greeting})
-        self._save_assistant(greeting)  # 先存：文字已经显示，念到一半被打断也算说过
-        await self._speak(greeting)
+        await self._set_state("thinking")
+        if (greeting := await self._stream_reply(self._opening())) is not None:
+            self._save_assistant(greeting)
         await self._set_state("idle")
 
     # ---------- 控制 ----------

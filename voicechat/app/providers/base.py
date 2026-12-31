@@ -1,7 +1,5 @@
 from typing import AsyncIterator, Protocol
 
-from app.models import Voice
-
 
 class STTProvider(Protocol):
     name: str
@@ -29,8 +27,6 @@ class LLMProvider(Protocol):
 
 class TTSProvider(Protocol):
     name: str
-
-    async def list_voices(self, language: str | None = None) -> list[Voice]: ...
 
     def synthesize(
         self,

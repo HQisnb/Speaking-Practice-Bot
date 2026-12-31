@@ -3,8 +3,6 @@ from typing import AsyncIterator
 import av
 import edge_tts
 
-from app.models import Voice
-
 SAMPLE_RATE = 24000
 
 
@@ -38,24 +36,6 @@ class EdgeTTS:
     audio_format = "pcm"
     sample_rate = SAMPLE_RATE
 
-    def __init__(self, default_voice: str = "zh-CN-XiaoxiaoNeural"):
-        self._default_voice = default_voice
-
-    async def list_voices(self, language: str | None = None) -> list[Voice]:
-        voices = await edge_tts.list_voices()
-        result = [
-            Voice(
-                id=voice["ShortName"],
-                name=voice.get("FriendlyName", voice["ShortName"]),
-                gender=voice.get("Gender", ""),
-                locale=voice.get("Locale", ""),
-            )
-            for voice in voices
-        ]
-        if language:
-            result = [voice for voice in result if voice.locale.lower().startswith(language.lower())]
-        return result
-
     async def synthesize(
         self,
         text: str,
@@ -65,10 +45,8 @@ class EdgeTTS:
         volume: str = "+0%",
     ) -> AsyncIterator[bytes]:
         """边合成边解码：产出 24kHz 单声道 PCM16 块（约 0.4s 一块），前端可以流式播放。"""
-        # 从本地模型切换过来的风格，音色 id 是数字编号，edge-tts 不认识
-        voice = voice_id if "-" in voice_id else self._default_voice
         communicate = edge_tts.Communicate(
-            text, voice=voice, rate=rate, pitch=pitch, volume=volume
+            text, voice=voice_id, rate=rate, pitch=pitch, volume=volume
         )
         decoder = _Mp3StreamDecoder()
         async for chunk in communicate.stream():

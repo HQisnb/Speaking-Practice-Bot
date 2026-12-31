@@ -7,7 +7,7 @@ import re
 from pydantic import ValidationError
 
 from app.core.languages import LANGUAGES
-from app.core.prompts import sanitize_for_tts
+from app.core.prompts import DEFAULT_PROMPT, sanitize_for_tts
 from app.models import Message, Persona, Review
 from app.providers.base import LLMProvider
 
@@ -20,7 +20,7 @@ REVIEW_TIMEOUT = 60
 
 PHRASE_TEMPLATE = """一位母语是中文的学习者正在用{language}练口语，说到一半卡住了，想知道一句话怎么说。
 
-【对话对象】{description}
+【对话对象】{partner}
 【最近的对话】
 {dialogue}
 
@@ -50,19 +50,14 @@ async def _complete(llm: LLMProvider, messages: list[dict], temperature: float, 
     return (await asyncio.wait_for(collect(), timeout)).strip()
 
 
-def _language_name(persona: Persona) -> str:
-    language = LANGUAGES.get(persona.language)
-    return language.name if language else persona.language
-
-
 def _dialogue(history: list[Message]) -> str:
     return "\n".join(f"{'学习者' if msg.role == 'user' else 'AI'}：{msg.content}" for msg in history)
 
 
-async def ask_phrase(llm: LLMProvider, persona: Persona, history: list[Message], text: str) -> str:
+async def ask_phrase(llm: LLMProvider, persona: Persona, language: str, history: list[Message], text: str) -> str:
     system = PHRASE_TEMPLATE.format(
-        language=_language_name(persona),
-        description=persona.description or "一个友善的聊天伙伴",
+        language=LANGUAGES[language].name,
+        partner=persona.prompt or DEFAULT_PROMPT,
         dialogue=_dialogue(history[-PHRASE_CONTEXT:]) or "（还没开始）",
     )
     messages = [{"role": "system", "content": system}, {"role": "user", "content": text}]
@@ -97,10 +92,10 @@ def parse_review(text: str, spoken: list[str]) -> Review:
     return review.model_copy(update={"tips": tips[:REVIEW_TIPS]})
 
 
-async def review_session(llm: LLMProvider, persona: Persona, history: list[Message]) -> Review:
+async def review_session(llm: LLMProvider, language: str, history: list[Message]) -> Review:
     history = history[-REVIEW_CONTEXT:]
     messages = [
-        {"role": "system", "content": REVIEW_TEMPLATE.format(language=_language_name(persona), tips=REVIEW_TIPS)},
+        {"role": "system", "content": REVIEW_TEMPLATE.format(language=LANGUAGES[language].name, tips=REVIEW_TIPS)},
         {"role": "user", "content": _dialogue(history)},
     ]
     spoken = [msg.content for msg in history if msg.role == "user"]

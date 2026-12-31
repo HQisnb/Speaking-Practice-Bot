@@ -4,22 +4,8 @@ import re
 import numpy as np
 import sherpa_onnx
 
-from app.models import Voice
-
 SAMPLE_RATE = 24000
 CHUNK_SAMPLES = 2880  # 每块 0.12s，与前端抖动缓冲的批次粒度对齐
-
-# kokoro v1.1-zh 前 8 个音色的惯用名，其余以编号呈现
-VOICE_NAMES = {
-    0: "女声·小贝",
-    1: "女声·小妮",
-    2: "女声·小晓",
-    3: "女声·小怡",
-    4: "男声·云健",
-    5: "男声·云希",
-    6: "男声·云夏",
-    7: "男声·云阳",
-}
 
 
 def _percent(value: str, default: float = 0.0) -> float:
@@ -35,7 +21,6 @@ class SherpaTTS:
 
     name = "sherpa"
     audio_format = "pcm"
-    languages = {"zh", "en"}  # 模型只带中英词典，其他语言会整词跳过
 
     def __init__(
         self,
@@ -47,9 +32,7 @@ class SherpaTTS:
         lexicon: str = "",
         rule_fsts: str = "",
         num_threads: int = 2,
-        default_voice: str = "",
     ):
-        self._default_sid = int(default_voice) if default_voice.isdigit() else 0
         config = sherpa_onnx.OfflineTtsConfig(
             model=sherpa_onnx.OfflineTtsModelConfig(
                 kokoro=sherpa_onnx.OfflineTtsKokoroModelConfig(
@@ -67,15 +50,6 @@ class SherpaTTS:
         self._tts = sherpa_onnx.OfflineTts(config)
         self.sample_rate = self._tts.sample_rate
 
-    async def list_voices(self, language: str | None = None) -> list[Voice]:
-        # 本地模型支持多语言文本，音色不按语言过滤，避免选英语/日语时音色列表变空
-        del language
-        result = []
-        for sid in range(self._tts.num_speakers):
-            name = VOICE_NAMES.get(sid, f"本地音色 {sid:02d}")
-            result.append(Voice(id=str(sid), name=name, gender="", locale="zh"))
-        return result
-
     async def synthesize(
         self,
         text: str,
@@ -84,13 +58,11 @@ class SherpaTTS:
         pitch: str = "+0Hz",
         volume: str = "+0%",
     ) -> "asyncio.AsyncIterator[bytes]":
-        sid = int(voice_id) if str(voice_id).isdigit() else self._default_sid
-        sid = min(sid, self._tts.num_speakers - 1)
         speed = max(0.5, min(2.0, 1.0 + _percent(rate) / 100))
         gain = max(0.2, min(2.0, 1.0 + _percent(volume) / 100))
 
         # 生成是 CPU 密集操作，放到线程池避免阻塞事件循环
-        audio = await asyncio.to_thread(self._tts.generate, text, sid, speed)
+        audio = await asyncio.to_thread(self._tts.generate, text, int(voice_id), speed)
         samples = np.asarray(audio.samples, dtype=np.float32) * gain
 
         for start in range(0, len(samples), CHUNK_SAMPLES):
