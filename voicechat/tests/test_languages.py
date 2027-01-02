@@ -9,9 +9,9 @@ from test_chat import client  # noqa: F401
 
 from app.config import Settings
 from app.core.languages import LANGUAGES
-from app.core.voices import EDGE_VOICES, LOCAL_VOICES
+from app.core.voices import EDGE_VOICES
 from app.models import PersonaForm
-from app.providers import tts_edge
+from app.providers import tts_edge, tts_fallback
 from app.providers.registry import ProviderRegistry
 from app.store.db import DEFAULT_PERSONAS, SessionStore, make_title
 
@@ -43,14 +43,66 @@ def test_every_language_has_one_female_and_one_male_voice():
     assert len(voices) == 14 and len({(voice.language, voice.gender) for voice in voices}) == 14
 
 
-def test_local_tts_only_speaks_chinese():
+def test_local_backup_only_covers_chinese():
     registry = registry_for(tts_provider="sherpa")
-    registry._tts["sherpa"] = local = object()
-    assert registry.tts("zh", "male") == (local, LOCAL_VOICES["zh"]["male"].id)
+    registry._tts["sherpa"] = with_backup = object()
+    assert registry.tts("zh", "male") == (with_backup, EDGE_VOICES["zh"]["male"].id)
+    assert [voice.name for voice in registry.voices() if voice.language == "zh"] == ["晓晓", "云希"]
     for language in set(LANGUAGES) - {"zh"}:
         tts, voice_id = registry.tts(language, "female")
         assert isinstance(tts, tts_edge.EdgeTTS)
         assert voice_id == EDGE_VOICES[language]["female"].id
+
+
+class FakeTTS:
+    sample_rate = 24000
+
+    def __init__(self, label, failures=0, delay=0):
+        self.label, self.failures, self.delay = label, failures, delay
+        self.voices = []
+
+    async def synthesize(self, text, voice_id, rate, pitch, volume):
+        self.voices.append(voice_id)
+        await asyncio.sleep(self.delay)
+        yield self.label
+        if self.failures:
+            self.failures -= 1
+            raise OSError("断线")
+        yield self.label
+
+
+def speak_with_backup(online, sentences=1):
+    local = FakeTTS(b"L")
+    tts = tts_fallback.FallbackTTS(online, local, {"zh-online": "56"})
+
+    async def speak():
+        return [b"".join([chunk async for chunk in tts.synthesize("你好", "zh-online")]) for _ in range(sentences)]
+
+    return asyncio.run(speak()), local
+
+
+def test_online_voice_survives_one_dropped_connection():
+    spoken, local = speak_with_backup(FakeTTS(b"O", failures=1))
+    assert spoken == [b"OO"] and local.voices == []
+
+
+def test_local_voice_takes_over_whole_sentences_and_stays():
+    online = FakeTTS(b"O", failures=2)
+    spoken, local = speak_with_backup(online, sentences=2)
+    assert spoken == [b"LL", b"LL"]
+    assert local.voices == ["56", "56"] and len(online.voices) == 2
+
+
+def test_online_voice_returns_after_cooldown(monkeypatch):
+    monkeypatch.setattr(tts_fallback, "COOLDOWN", 0)
+    spoken, _ = speak_with_backup(FakeTTS(b"O", failures=2), sentences=2)
+    assert spoken == [b"LL", b"OO"]
+
+
+def test_local_voice_takes_over_when_online_is_slow(monkeypatch):
+    monkeypatch.setattr(tts_fallback, "ONLINE_TIMEOUT", 0.01)
+    spoken, _ = speak_with_backup(FakeTTS(b"O", delay=1))
+    assert spoken == [b"LL"]
 
 
 def test_openai_compat_voices_come_from_settings():

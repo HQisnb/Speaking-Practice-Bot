@@ -36,7 +36,7 @@ class Settings(BaseSettings):
     # 推理模型开关：disabled 关闭思考过程，enabled 开启；留空表示不传该参数（目前只有 MiniMax 支持）
     llm_thinking: str = ""
 
-    # 语音合成：edge | sherpa（本地离线）| openai_compat
+    # 语音合成：edge | sherpa（edge 加中文本地备用）| openai_compat
     tts_provider: str = "edge"
 
     # sherpa 本地 TTS（Kokoro）模型文件

@@ -21,7 +21,8 @@ EDGE_VOICES = {
     "ko": {"female": VoicePick("ko-KR-SunHiNeural", "SunHi"), "male": VoicePick("ko-KR-InJoonNeural", "InJoon")},
 }
 
-# 本地 Kokoro v1.1-zh 只用来念中文：英文词典缺常用词（that's、movies 会被整个跳过），也没有英语男声
+# 在线声音连不上时的本地备用音色（Kokoro v1.1-zh），TTS_PROVIDER=sherpa 时生效。
+# 只用来念中文：英文词典缺常用词（that's、movies 会被整个跳过），也没有英语男声
 LOCAL_VOICES = {
-    "zh": {"female": VoicePick("56", "本地音色"), "male": VoicePick("88", "本地音色")},
+    "zh": {"female": "56", "male": "88"},
 }

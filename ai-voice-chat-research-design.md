@@ -14,7 +14,7 @@
 | 语音识别 STT | **faster-whisper**（本地，MIT，99 种语言） | SenseVoice（中文更准）/ Groq Whisper API（免部署）/ Azure / 阿里云 Paraformer |
 | 语音增强降噪 | **sherpa-onnx GTCRN**（本地，模型仅 536KB，已接入，默认开启、前端可关） | dpdfnet 系列 / WebRTC 内置 noiseSuppression（已有） |
 | 大模型 LLM | **MiniMax-M3**（已接入，OpenAI 兼容） | 智谱 GLM-4.7-Flash（免费）/ DeepSeek-flash / Ollama 本地（完全离线） |
-| 语音合成 TTS | **edge-tts**（免费、约 300+ 音色，可调语速音调）· **sherpa-onnx Kokoro 本地离线版已接入**（只念中文，不受限流影响） | sherpa-onnx（Kokoro / Matcha，本地离线）/ Azure / ElevenLabs / OpenAI |
+| 语音合成 TTS | **edge-tts**（免费、约 300+ 音色，可调语速音调）· **sherpa-onnx Kokoro 本地离线版已接入**（中文的备用声音，edge-tts 连不上时自动顶上） | sherpa-onnx（Kokoro / Matcha，本地离线）/ Azure / ElevenLabs / OpenAI |
 | 通信方式 | **FastAPI + WebSocket**，浏览器 AudioWorklet 采集 PCM | — |
 | 存储 | **SQLite**（风格 / 会话 / 消息） | — |
 
@@ -910,7 +910,7 @@ edge-tts 是微软非官方免费接口，到达速率随限流波动（实测 1
 - **实现**：`providers/tts_sherpa.py`。生成走 CPU 多线程（`asyncio.to_thread` 不阻塞事件循环），输出与 edge 相同的 PCM16 块，会话流水线 / 前端播放零改动。数字、日期、电话号码用 rule FST 规范化（如「十点半」「13800xxxxxxx」）。
 - **实测**（i5-14600KF，2 线程）：生成速度 **2.8–2.9 倍实时**，整轮 4 句 8.8s 语音 4.1s 全部送达（对照 4.19 表）；完全离线，无限流、无网络抖动。
 - **限制**：不支持音调调整（pitch 忽略），音量以增益近似；音色自然度略逊于 edge-tts 的微软神经网络音色；语速映射为 0.5–2.0 倍。
-- **切换**：`.env` 中 `TTS_PROVIDER=sherpa`（当前已启用），中文改用本地声音，其他语言仍走 edge-tts（原因见 4.23）。
+- **切换**：`.env` 中 `TTS_PROVIDER=sherpa`（当前已启用）。最初中文全部改用本地声音，现在改为在线优先、本地备用（见 4.23）。
 - **回退**：改回 `TTS_PROVIDER=edge` 即可，两套配置随时切换。
 
 ### 4.21 多语言角色与界面改版（已实现）
@@ -946,7 +946,7 @@ edge-tts 是微软非官方免费接口，到达速率随限流波动（实测 1
 
 | 语言 | 女声 | 男声 |
 | --- | --- | --- |
-| 中文 | 晓晓（本地 56 号） | 云希（本地 88 号） |
+| 中文 | 晓晓（备用：本地 56 号） | 云希（备用：本地 88 号） |
 | 英语 | Ava | Andrew |
 | 西班牙语 | Elvira | Álvaro |
 | 法语 | Yvette | Yves |
@@ -955,7 +955,8 @@ edge-tts 是微软非官方免费接口，到达速率随限流波动（实测 1
 | 韩语 | SunHi | InJoon |
 
 - **挑选依据**：先排除新闻、体育解说类，再用自动评分模型 UTMOS 比较候选。这个模型主要用英语训练，分差也小，只作参考，最终以实际试听为准。
-- **本地模型只念中文**：Kokoro 念英语时会跳过词典里没有的词，133 个日常词漏了 25 个（movies、that's、weekends 等）。`TTS_PROVIDER=sherpa` 时，除中文外都改用 edge-tts，因此外语聊天需要联网。
+- **本地模型只念中文**：Kokoro 念英语时会跳过词典里没有的词，133 个日常词漏了 25 个（movies、that's、weekends 等）。所以只有中文有本地备用，外语聊天需要联网。
+- **中文在线优先、本地备用**（`providers/tts_fallback.py`，`TTS_PROVIDER=sherpa` 时生效）：本地声音听起来机械，语速也慢（同样 10 句，56 号比晓晓慢 13%，88 号比云希慢 40%），所以中文默认用晓晓和云希。一句话重试一次仍失败，或 8 秒没合成完，就整句改用本地声音，并保持 60 秒再试在线，避免声音来回切换。
 - **旧列表的性别标注有误**：本地 4–7 号标为男声，实测音高 235–247Hz，是女声；58 号起才基本是男声。
 
 **风格**

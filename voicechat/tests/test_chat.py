@@ -344,6 +344,18 @@ def test_tts_retry_after_failure(client):
     assert audio == [("AUDIO:" + text).encode() for text in flaky.spoken[-2:]]  # 重试成功，音频完整
 
 
+def test_sentence_without_words_is_not_synthesized(client):
+    client, registry = client
+    registry._llm.deltas = ["😀！", "你好。"]
+    persona = new_persona(client)
+    with client.websocket_connect("/ws/chat") as ws:
+        ws.send_json({"type": "start", "persona_id": persona["id"]})
+        ws.receive_json()
+        ws.send_json({"type": "text", "text": "你好"})
+        collect(ws)
+    assert "" not in registry._tts.spoken and registry._tts.spoken
+
+
 def test_sessions_list_after_persona_deleted(client):
     client, _ = client
     persona = new_persona(client)

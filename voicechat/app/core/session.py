@@ -44,6 +44,8 @@ class _SynthJob:
     async def _collect(self) -> None:
         p = self._persona
         try:
+            if not self.text:  # 只有表情或标点，没有可念的内容
+                return
             for attempt in range(TTS_ATTEMPTS):
                 try:
                     async for chunk in self._tts.synthesize(self.text, self._voice_id, p.rate, p.pitch, p.volume):

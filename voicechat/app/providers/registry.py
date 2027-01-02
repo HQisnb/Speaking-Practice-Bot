@@ -63,10 +63,8 @@ class ProviderRegistry:
         if s.tts_provider == "openai_compat":  # 这类音色不分语言
             voice = s.tts_voice_female if gender == "female" else s.tts_voice_male
             return s.tts_provider, VoicePick(voice, voice)
-        if s.tts_provider == "sherpa":
-            if language in LOCAL_VOICES:
-                return s.tts_provider, LOCAL_VOICES[language][gender]
-            return "edge", EDGE_VOICES[language][gender]  # 本地模型念不好的语言自动改用 edge-tts
+        if s.tts_provider == "sherpa" and language not in LOCAL_VOICES:
+            return "edge", EDGE_VOICES[language][gender]  # 本地模型念不好的语言没有备用声音
         return s.tts_provider, EDGE_VOICES[language][gender]
 
     def _tts_provider(self, name: str) -> TTSProvider:
@@ -82,9 +80,11 @@ class ProviderRegistry:
 
             return EdgeTTS()
         if name == "sherpa":
+            from app.providers.tts_edge import EdgeTTS
+            from app.providers.tts_fallback import FallbackTTS
             from app.providers.tts_sherpa import SherpaTTS
 
-            return SherpaTTS(
+            local = SherpaTTS(
                 s.tts_sherpa_model_path,
                 s.tts_sherpa_voices_path,
                 s.tts_sherpa_tokens_path,
@@ -94,6 +94,12 @@ class ProviderRegistry:
                 rule_fsts=s.tts_sherpa_rule_fsts_paths,
                 num_threads=s.tts_sherpa_threads,
             )
+            local_voices = {
+                EDGE_VOICES[language][gender].id: voice_id
+                for language, voices in LOCAL_VOICES.items()
+                for gender, voice_id in voices.items()
+            }
+            return FallbackTTS(EdgeTTS(), local, local_voices)
         if name == "openai_compat":
             from app.providers.tts_openai_compat import OpenAICompatTTS
 
